@@ -66,6 +66,24 @@
       <button class="sub" id="csv-btn">計測データ（CSV）を保存</button>
       <button class="sub" id="again-btn">別の動画を解析する</button>
     </div>
+    <div class="dl-block">
+      <h3 class="dl-title">動画をダウンロード</h3>
+      <div class="dl-row">
+        <button class="act" id="dl-realtime">等速動画をダウンロード</button>
+        <span class="dl-note" id="dl-realtime-note"></span>
+      </div>
+      <div class="dl-row">
+        <button class="act" id="dl-event">イベント動画をダウンロード</button>
+        <span class="dl-note" id="dl-event-note"></span>
+      </div>
+      <p class="dl-note" style="margin-top:10px">等速動画は骨格つきの実時間再生、イベント動画は場面ごとに2秒止まって数値とコメントを表示します。生成はこの端末の中で行われ、mp4形式（環境によりwebm）で保存されます。</p>
+      <div id="dl-progress" class="hidden">
+        <div class="bar"><i id="dl-bar"></i></div>
+        <div id="dl-progress-text"></div>
+        <div style="margin-top:10px"><button class="sub" id="dl-cancel">中止する</button></div>
+      </div>
+      <div id="dl-status"></div>
+    </div>
   </section>
 
   <section class="card hidden" id="skel-card">

@@ -22,30 +22,32 @@ function line(ctx, a, b, color, w) {
   ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
 }
 
-/* pts: {name:[x,y]} ピクセル座標。highlight: [[a,b]...], focus: name */
+/* pts: {name:[x,y]} ピクセル座標。highlight: [[a,b]...], focus: name
+ * thin: 動画オーバーレイ用の細い線（720pで芯3px前後＋暗い縁取り） */
 export function drawSkeleton(ctx, pts, opts = {}) {
   const scale = opts.scale || 1;
+  const thin = !!opts.thin;
   const hl = opts.highlight || [];
   const hlKey = new Set(hl.map(([a, b]) => a + '|' + b));
   for (const [a, b] of BONES) {
-    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], COLORS.outline, 7 * scale);
+    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], COLORS.outline, (thin ? 4.6 : 7) * scale);
   }
   for (const [a, b, side] of BONES) {
-    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], COLORS[side], 4 * scale);
+    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], COLORS[side], (thin ? 2.6 : 4) * scale);
   }
   for (const [a, b] of hl) {
-    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], COLORS.highlight, 6 * scale);
+    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], COLORS.highlight, (thin ? 4.2 : 6) * scale);
   }
   for (const name of LM_NAMES) {
     if (name === 'nose' || !pts[name]) continue;
     ctx.fillStyle = COLORS.outline;
-    ctx.beginPath(); ctx.arc(pts[name][0], pts[name][1], 5 * scale, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(pts[name][0], pts[name][1], (thin ? 3.6 : 5) * scale, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = COLORS.joint;
-    ctx.beginPath(); ctx.arc(pts[name][0], pts[name][1], 3.4 * scale, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(pts[name][0], pts[name][1], (thin ? 2.4 : 3.4) * scale, 0, Math.PI * 2); ctx.fill();
   }
   if (opts.focus && pts[opts.focus]) {
     ctx.strokeStyle = COLORS.highlight; ctx.lineWidth = 3 * scale;
-    ctx.beginPath(); ctx.arc(pts[opts.focus][0], pts[opts.focus][1], 14 * scale, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(pts[opts.focus][0], pts[opts.focus][1], (thin ? 17 : 14) * scale, 0, Math.PI * 2); ctx.stroke();
   }
   // 頭: 肩中点から体幹方向に円を置く
   if (pts.l_sh && pts.r_sh && pts.l_hip && pts.r_hip) {
@@ -63,7 +65,7 @@ export function drawSkeleton(ctx, pts, opts = {}) {
 }
 
 /* ---------- 集計表 ---------- */
-function isOut(v, range) {
+export function isOut(v, range) {
   if (v === null || v === undefined || !range) return false;
   return v < range[0] - TOL || v > range[1] + TOL;
 }
@@ -71,7 +73,7 @@ function rangeText(range, unit) {
   if (!range) return '—';
   return `${range[0]}–${range[1]}${unit || ''}`;
 }
-function fmtVal(v, unit, signed) {
+export function fmtVal(v, unit, signed) {
   if (v === null || v === undefined) return '—';
   const s = signed ? (v >= 0 ? '+' : '') + v.toFixed(2) : (Number.isInteger(v) ? String(v) : v.toFixed(1));
   return s + (unit || '');
@@ -157,6 +159,24 @@ function redSet(red) {
   return s;
 }
 
+/* イベントの指標表データ（カードとイベント動画パネルで共用）。
+ * 赤はその場面で判定する指標（ev.red）のうち目安外のものだけ。 */
+export function eventTableRows(ev, metricFn) {
+  const rows = metricFn(ev.index, ev.label);
+  const reds = redSet(ev.red);
+  return rows.map(([label, L, R, lo, hi]) => {
+    const range = (lo === null || lo === undefined) ? null : [lo, hi];
+    return {
+      label,
+      lText: fmtVal(L, '°'),
+      rText: fmtVal(R, '°'),
+      rangeText: range ? lo + '–' + hi + '°' : '—',
+      redL: (reds.has(label + '|L') || reds.has(label)) && isOut(L, range),
+      redR: reds.has(label + '|R') && isOut(R, range),
+    };
+  });
+}
+
 export async function renderEvents(el, events, metricFn, getKeyframe) {
   el.innerHTML = '';
   for (const ev of events) {
@@ -167,18 +187,12 @@ export async function renderEvents(el, events, metricFn, getKeyframe) {
     card.appendChild(canvas);
     const body = document.createElement('div');
     body.className = 'body';
-    const rows = metricFn(ev.index, ev.label);
-    const reds = redSet(ev.red);
     let table = '<table><thead><tr><th>項目</th><th>L</th><th>R</th><th>目安</th></tr></thead><tbody>';
-    for (const [label, L, R, lo, hi] of rows) {
-      const range = (lo === null || lo === undefined) ? null : [lo, hi];
-      const redL = reds.has(label + '|L') && isOut(L, range);
-      const redR = reds.has(label + '|R') && isOut(R, range);
-      const redSingle = reds.has(label) && isOut(L, range);
-      table += `<tr><td>${label}</td>`
-        + `<td class="${redL || redSingle ? 'out' : ''}">${fmtVal(L, '°')}</td>`
-        + `<td class="${redR ? 'out' : ''}">${fmtVal(R, '°')}</td>`
-        + `<td>${range ? lo + '–' + hi + '°' : '—'}</td></tr>`;
+    for (const r of eventTableRows(ev, metricFn)) {
+      table += `<tr><td>${r.label}</td>`
+        + `<td class="${r.redL ? 'out' : ''}">${r.lText}</td>`
+        + `<td class="${r.redR ? 'out' : ''}">${r.rText}</td>`
+        + `<td>${r.rangeText}</td></tr>`;
     }
     table += '</tbody></table>';
     body.innerHTML = `<h3>${ev.label} <span style="color:var(--muted);font-size:12px">${ev.timeS.toFixed(1)}秒</span></h3>`
@@ -333,6 +347,185 @@ export class SkeletonPlayer {
     this.pos = frac * Math.max(0, this.total - 1);
     this.draw(this.pos);
   }
+}
+
+/* ---------- 動画書き出し用の描画（等速動画・イベント動画で共用） ---------- */
+export const FONT_STACK = '"SF Pro Display","SF Pro Text",system-ui,-apple-system,"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif';
+const INK = '#1d1d1f', MUTED = '#7a7a7a', HAIRLINE = '#e0e0e0', DIVIDER = '#f0f0f0';
+const RED = '#D93A2B', GREEN = '#2E9E57', BLUE = '#0066cc';
+
+/* 元サイズを枠に収める（contain）矩形。余白は背景色で埋める前提。 */
+export function fitRect(sw, sh, dw, dh) {
+  const s = Math.min(dw / sw, dh / sh);
+  const w = sw * s, h = sh * s;
+  return { x: (dw - w) / 2, y: (dh - h) / 2, w, h };
+}
+
+/* テキストを最大幅で折り返す（日本語は文字単位で折る） */
+export function wrapText(ctx, text, maxW) {
+  const lines = [];
+  let cur = '';
+  for (const ch of String(text)) {
+    if (cur && ctx.measureText(cur + ch).width > maxW) {
+      lines.push(cur);
+      cur = ch;
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines.length ? lines : [''];
+}
+
+/* 動画1フレーム分の骨格描画（細線＋ハイライト＋注目関節の円） */
+export function drawSkeletonFrame(ctx, pts, opts = {}) {
+  if (!pts) return;
+  drawSkeleton(ctx, pts, {
+    highlight: opts.highlight || [],
+    focus: opts.focus || null,
+    scale: opts.scale || 1,
+    thin: opts.thin !== false,
+  });
+}
+
+
+/* 角丸矩形（roundRect 非対応ブラウザ向けフォールバック付き） */
+function rr(ctx, x, y, w, h, r) {
+  if (ctx.roundRect) { ctx.roundRect(x, y, w, h, r); return; }
+  ctx.rect(x, y, w, h);
+}
+
+function panelChip(ctx, x, y, text, color) {
+  ctx.font = `600 16px ${FONT_STACK}`;
+  const w = ctx.measureText(text).width + 24;
+  ctx.fillStyle = '#f5f5f7';
+  ctx.strokeStyle = HAIRLINE; ctx.lineWidth = 1;
+  ctx.beginPath();
+  rr(ctx, x, y, w, 26, 13);
+  ctx.fill(); ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(x + 13, y + 13, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = INK;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + 23, y + 14);
+  ctx.textBaseline = 'alphabetic';
+  return w;
+}
+
+/* イベント動画の右パネル（白地・平坦。DESIGN.md の文字/色に準拠）。
+ * p = { x, y, w, h, mode: 'freeze'|'play', title, sub,
+ *       table: eventTableRows() の戻り値, groups: [{label, color, lines[]}],
+ *       nextText, progress (0..1) } */
+export function drawEventPanel(ctx, p) {
+  const { x, y, w, h } = p;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x, y, w, h);
+  const pad = 28;
+  const innerW = w - pad * 2;
+  let cy = y + 30;
+
+  ctx.fillStyle = INK;
+  ctx.font = `600 34px ${FONT_STACK}`;
+  ctx.fillText(p.title || '', x + pad, cy + 30);
+  cy += 44;
+  ctx.fillStyle = MUTED;
+  ctx.font = `400 16px ${FONT_STACK}`;
+  ctx.fillText(p.sub || '', x + pad, cy + 16);
+  cy += 34;
+
+  if (p.mode === 'play') {
+    // （再生中パネル）
+    cy += 26;
+    ctx.fillStyle = INK;
+    ctx.font = `600 22px ${FONT_STACK}`;
+    ctx.fillText(p.nextText || '', x + pad, cy + 22);
+    cy += 48;
+    // 進捗バー
+    ctx.fillStyle = DIVIDER;
+    ctx.beginPath(); rr(ctx, x + pad, cy, innerW, 8, 4); ctx.fill();
+    ctx.fillStyle = BLUE;
+    ctx.beginPath(); rr(ctx, x + pad, cy, Math.max(0, Math.min(1, p.progress || 0)) * innerW, 8, 4); ctx.fill();
+    cy += 44;
+    ctx.fillStyle = MUTED;
+    ctx.font = `400 16px ${FONT_STACK}`;
+    ctx.fillText('場面ごとに止まって、数値とコメントを表示します', x + pad, cy + 16);
+  } else {
+    // 指標表（項目 / L / R / 目安）
+    cy += 14;
+    const colL = x + pad + 168, colR = x + pad + 262, colRange = x + pad + 356;
+    ctx.font = `600 15px ${FONT_STACK}`;
+    ctx.fillStyle = MUTED;
+    ctx.fillText('項目', x + pad, cy + 15);
+    ctx.fillText('L', colL, cy + 15);
+    ctx.fillText('R', colR, cy + 15);
+    ctx.fillText('目安', colRange, cy + 15);
+    cy += 24;
+    ctx.strokeStyle = HAIRLINE; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x + pad, cy); ctx.lineTo(x + w - pad, cy); ctx.stroke();
+    for (const r of p.table || []) {
+      cy += 32;
+      ctx.font = `400 20px ${FONT_STACK}`;
+      ctx.fillStyle = INK;
+      ctx.fillText(r.label, x + pad, cy);
+      ctx.font = `${r.redL ? '700' : '400'} 20px ${FONT_STACK}`;
+      ctx.fillStyle = r.redL ? RED : INK;
+      ctx.fillText(r.lText, colL, cy);
+      ctx.font = `${r.redR ? '700' : '400'} 20px ${FONT_STACK}`;
+      ctx.fillStyle = r.redR ? RED : INK;
+      ctx.fillText(r.rText, colR, cy);
+      ctx.font = `400 18px ${FONT_STACK}`;
+      ctx.fillStyle = MUTED;
+      ctx.fillText(r.rangeText, colRange, cy);
+      ctx.strokeStyle = DIVIDER;
+      ctx.beginPath(); ctx.moveTo(x + pad, cy + 9); ctx.lineTo(x + w - pad, cy + 9); ctx.stroke();
+    }
+    cy += 22;
+    // コメント（いい点 / 悪い点 / 改善点）。下部の凡例と重ならないよう、
+    // 行数予算を 改善点→悪い点→いい点 の優先順で配分してから描く。
+    const drawGroups = (p.groups || []).filter((g) => g.lines && g.lines.length)
+      .map((g) => ({ ...g, lines: [...g.lines] }));
+    let lineBudget = 6;
+    const takeLines = (label, max) => {
+      const g = drawGroups.find((x) => x.label === label);
+      if (!g) return;
+      const n = Math.min(max, lineBudget, g.lines.length);
+      g.lines = g.lines.slice(0, n);
+      lineBudget -= n;
+    };
+    takeLines('改善点', 2);
+    takeLines('悪い点', 3);
+    takeLines('いい点', 3);
+    for (const g of drawGroups) {
+      if (!g.lines.length) continue;
+      if (cy > y + h - 160) break; // チップ＋最低1行が入らない場合は出さない
+      panelChip(ctx, x + pad, cy, g.label, g.color);
+      cy += 33;
+      ctx.font = `400 20px ${FONT_STACK}`;
+      ctx.fillStyle = INK;
+      for (const lineText of g.lines) {
+        for (const wl of wrapText(ctx, lineText, innerW)) {
+          if (cy > y + h - 105) break;
+          ctx.fillText(wl, x + pad, cy + 20);
+          cy += 27;
+        }
+        if (cy > y + h - 105) break;
+      }
+      cy += 8;
+    }
+  }
+
+  // 凡例（下部）
+  const ly = y + h - 26;
+  ctx.font = `400 15px ${FONT_STACK}`;
+  ctx.fillStyle = GREEN;
+  ctx.beginPath(); ctx.arc(x + pad + 5, ly - 5, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = MUTED;
+  ctx.fillText('左', x + pad + 16, ly);
+  ctx.fillStyle = '#E67E22';
+  ctx.beginPath(); ctx.arc(x + pad + 52, ly - 5, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = MUTED;
+  ctx.fillText('右', x + pad + 63, ly);
+  ctx.fillText('赤は目安から外れた判定対象の数値', x + pad + 96, ly);
 }
 
 /* ---------- CSV ---------- */

@@ -60,6 +60,14 @@ button.sub{background:var(--canvas);color:var(--blue);border:1px solid var(--hai
 button.sub:disabled{opacity:.45;cursor:default}
 #status{font-size:14px;color:var(--muted);margin-top:12px;white-space:pre-wrap}
 #status.err{color:var(--red)}
+.dl-block{margin-top:20px;border-top:1px solid var(--divider-soft);padding-top:18px}
+.dl-title{margin:0 0 6px;font-size:17px;font-weight:600;letter-spacing:-0.01em}
+.dl-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px}
+.dl-note{font-size:13px;color:var(--muted)}
+#dl-progress{margin-top:14px}
+#dl-progress-text{font-size:14px;color:var(--muted);margin-top:8px}
+#dl-status{font-size:14px;color:var(--muted);margin-top:12px;white-space:pre-wrap}
+#dl-status.err{color:var(--red)}
 table.stats{width:100%;border-collapse:collapse;font-size:15px;font-variant-numeric:tabular-nums}
 table.stats th,table.stats td{padding:10px 12px;border-bottom:1px solid var(--divider-soft);text-align:right}
 table.stats th:first-child,table.stats td:first-child{text-align:left}

@@ -5,6 +5,8 @@ import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstD
 import { parseModeParam } from '../js/config.js';
 import { gateConfigured, hashMatches } from '../js/gate.js';
 import { movingSegments, analyzeSprint, analyzeShoot, holdJudgment } from '../js/analysis.js';
+import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt } from '../js/video_export.js';
+import { fitRect } from '../js/render.js';
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra = '') {
@@ -336,6 +338,124 @@ console.log('[gate] password gate');
   ok(gateConfigured(H) === true, '64-hex hash is configured');
   ok(gateConfigured('SET_BEFORE_DEPLOY') === false, 'placeholder is not configured');
   ok(gateConfigured('') === false && gateConfigured(undefined) === false, 'missing hash is not configured');
+}
+
+/* ============ 動画書き出し（タイムライン計画） ============ */
+console.log('[video] timeline plan');
+{
+  const ev = (timeS, label = '接地（左）') => ({ timeS, label, index: 0, lines: [] });
+  // 等速: 区間の合計が総時間になる
+  const rt = buildRealtimeTimeline([[1.5, 5.6], [8, 10]]);
+  ok(rt.steps.length === 2 && near(rt.total, 6.1, 6.1), 'realtime total = sum of segments', String(rt.total));
+  ok(rt.steps[1].outStart === 4.1, 'realtime second segment outStart', String(rt.steps[1].outStart));
+
+  // イベント: 再生+静止の並びと合計（区間長 + 2秒×件数）
+  const et = buildEventTimeline([[1.5, 5.6]], [ev(2.5), ev(4.0)], 2.0);
+  ok(et.steps.map((s) => s.type).join(',') === 'play,freeze,play,freeze,play', 'event steps alternate play/freeze', et.steps.map((s) => s.type).join(','));
+  ok(near(et.total, 4.1 + 4.0, 4.1 + 4.0), 'event total = segment + freeze*count', String(et.total));
+  ok(et.steps[0].next && et.steps[0].next.timeS === 2.5, 'play step knows next event');
+  ok(et.steps[4].next === null, 'last play step has no next event');
+  // outStart が連続する
+  let cont = true;
+  for (let i = 1; i < et.steps.length; i++) {
+    const prev = et.steps[i - 1];
+    const prevDur = prev.type === 'play' ? prev.to - prev.from : prev.dur;
+    if (Math.abs(et.steps[i].outStart - (prev.outStart + prevDur)) > 1e-9) cont = false;
+  }
+  ok(cont, 'event steps outStart is continuous');
+
+  // 範囲外イベントは除外される
+  const et2 = buildEventTimeline([[1.5, 5.6]], [ev(0.5), ev(3.0), ev(9.0)], 2.0);
+  ok(et2.included.length === 1 && et2.included[0].timeS === 3.0, 'events outside segments excluded');
+  ok(near(et2.total, 4.1 + 2.0, 4.1 + 2.0), 'excluded events do not add freeze time', String(et2.total));
+
+  // 区間開始ちょうどのイベント: 最初に静止する（0秒再生なし）
+  const et3 = buildEventTimeline([[2, 6]], [ev(2.0)], 2.0);
+  ok(et3.steps[0].type === 'freeze' && et3.steps.length === 2, 'event at segment start freezes first');
+  ok(near(et3.total, 6.0, 6.0), 'event at start total', String(et3.total));
+
+  // 区間終端ちょうどのイベント: 最後まで再生してから静止
+  const et4 = buildEventTimeline([[2, 6]], [ev(6.0)], 2.0);
+  ok(et4.steps.map((s) => s.type).join(',') === 'play,freeze', 'event at segment end freezes last');
+  ok(near(et4.total, 6.0, 6.0), 'event at end total', String(et4.total));
+
+  // 複数区間: 順序と連結
+  const et5 = buildEventTimeline([[0, 2], [5, 9]], [ev(7.0), ev(1.0)], 2.0);
+  ok(et5.included.map((e) => e.timeS).join(',') === '1,7', 'multi-segment events sorted and concatenated', et5.included.map((e) => e.timeS).join(','));
+  ok(near(et5.total, 2 + 4 + 4, 2 + 4 + 4), 'multi-segment total', String(et5.total));
+  ok(et5.steps.filter((s) => s.type === 'freeze').length === 2, 'multi-segment freeze count');
+
+  // 同時刻イベント: 静止が連続する
+  const et6 = buildEventTimeline([[0, 4]], [ev(2.0, '接地（左）'), ev(2.0, '離地（右）')], 2.0);
+  ok(et6.steps.map((s) => s.type).join(',') === 'play,freeze,freeze,play', 'same-time events freeze sequentially');
+  ok(near(et6.total, 8.0, 8.0), 'same-time total', String(et6.total));
+
+  // イベントなし: 再生のみ
+  const et7 = buildEventTimeline([[1, 3]], [], 2.0);
+  ok(et7.steps.length === 1 && et7.steps[0].type === 'play' && near(et7.total, 2, 2), 'no events = play only');
+
+  // segmentRangesOf: 終端は最終フレーム+1ステップ
+  const rows = Array.from({ length: 10 }, (_, i) => ({ time_s: i / 30 }));
+  const sr = segmentRangesOf(rows, [[3, 7]], 1 / 30, 10);
+  ok(near(sr[0][0], 0.1, 0.1) && near(sr[0][1], 7 / 30, 7 / 30), 'segmentRangesOf includes last frame duration', JSON.stringify(sr));
+
+  // timelineAt: 出力時刻→ステップと元動画時刻
+  const tl = buildEventTimeline([[1.5, 5.6]], [ev(2.5), ev(4.0)], 2.0);
+  // steps: play 1.5-2.5 (out 0-1), freeze@2.5 (1-3), play 2.5-4.0 (3-4.5), freeze@4.0 (4.5-6.5), play 4.0-5.6 (6.5-8.1)
+  ok(timelineAt(tl, 0).step.type === 'play' && near(timelineAt(tl, 0).vt, 1.5, 1.5), 'timelineAt start of play');
+  ok(near(timelineAt(tl, 0.5).vt, 2.0, 2.0), 'timelineAt mid play maps to video time', String(timelineAt(tl, 0.5).vt));
+  ok(timelineAt(tl, 1.0).step.type === 'freeze' && timelineAt(tl, 1.0).vt === 2.5, 'timelineAt freeze start');
+  ok(timelineAt(tl, 2.9).step.type === 'freeze' && timelineAt(tl, 2.9).vt === 2.5, 'timelineAt during freeze holds frame');
+  ok(timelineAt(tl, 3.0).step.type === 'play' && near(timelineAt(tl, 3.0).vt, 2.5, 2.5), 'timelineAt resumes after freeze');
+  ok(timelineAt(tl, 5.0).step.type === 'freeze' && timelineAt(tl, 5.0).vt === 4.0, 'timelineAt second freeze');
+  ok(near(timelineAt(tl, 8.1).vt, 5.6, 5.6), 'timelineAt end clamps to segment end', String(timelineAt(tl, 8.1).vt));
+  ok(near(timelineAt(tl, 99).vt, 5.6, 5.6), 'timelineAt beyond total clamps');
+  ok(timelineAt(tl, -1).vt === 1.5, 'timelineAt negative clamps to start');
+  const tl2 = buildRealtimeTimeline([[0, 2], [5, 9]]);
+  ok(near(timelineAt(tl2, 3).vt, 6, 6), 'timelineAt multi-segment second range', String(timelineAt(tl2, 3).vt));
+}
+
+/* ============ 動画書き出し（コメント分類・形式・ファイル名） ============ */
+console.log('[video] comments / mime / filename');
+{
+  const g = classifyEventLines([
+    '左腿上げ71°、上がりすぎ。真下に置く準備を',
+    '左脛-39°、後ろに寝ている。膝の下に足を落とす意識で脛を立てる',
+    '体幹2°、前傾は適正',
+  ]);
+  ok(g.bad.length === 2, 'classify: two bad facts', JSON.stringify(g));
+  ok(g.good.length === 1 && g.good[0].includes('適正'), 'classify: trunk line is good');
+  ok(g.cues.length === 2 && g.cues[0] === '真下に置く準備を', 'classify: cues extracted from bad lines', JSON.stringify(g.cues));
+
+  const g2 = classifyEventLines([
+    '右腿上げ69°、目安内。この高さを速い走りでも再現する',
+    '右脛-6°、立っている',
+    '右膝106°、伸びすぎ。膝を畳んで引き上げる',
+  ]);
+  ok(g2.good.length === 2 && g2.bad.length === 1, 'classify: good/bad split', JSON.stringify(g2));
+  ok(g2.cues.length === 1 && g2.cues[0] === '膝を畳んで引き上げる', 'classify: good-line second part is not a cue');
+
+  const g3 = classifyEventLines(['判定材料が不足しています']);
+  ok(g3.good.length === 0 && g3.bad.length === 0, 'classify: insufficient-data line skipped');
+
+  const g4 = classifyEventLines(['左肘150°、伸びている。90°前後に曲げて前後に振る', '反対の右腿上げ-13°、連動が弱い。腕と対側脚を合わせて前へ']);
+  ok(g4.bad.length === 2 && g4.cues.length === 2, 'classify: elbow extension and weak linkage are bad', JSON.stringify(g4));
+
+  ok(pickMimeType(() => true).ext === 'mp4', 'mime: mp4 preferred');
+  ok(pickMimeType((m) => m.includes('vp9')).ext === 'webm', 'mime: vp9 webm fallback');
+  ok(pickMimeType((m) => m === 'video/webm').mime === 'video/webm', 'mime: plain webm fallback');
+  ok(pickMimeType(() => false) === null, 'mime: none supported -> null');
+
+  const d = new Date(2026, 11, 11, 19, 5);
+  ok(makeFilename('realtime', 'mp4', d) === 'スプリント_等速_20261211_1905.mp4', 'filename realtime', makeFilename('realtime', 'mp4', d));
+  ok(makeFilename('event', 'webm', d) === 'スプリント_イベント_20261211_1905.webm', 'filename event', makeFilename('event', 'webm', d));
+
+  const f1 = fitRect(640, 480, 1280, 720);
+  ok(f1.h === 720 && f1.w === 960 && f1.x === 160 && f1.y === 0, 'fitRect 4:3 into 16:9 pillarbox', JSON.stringify(f1));
+  const f2 = fitRect(1920, 1080, 1280, 720);
+  ok(f2.w === 1280 && f2.h === 720 && f2.x === 0 && f2.y === 0, 'fitRect 16:9 exact');
+  const f3 = fitRect(720, 1280, 1280, 720);
+  ok(f3.h === 720 && f3.w === 405, 'fitRect portrait into landscape', JSON.stringify(f3));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

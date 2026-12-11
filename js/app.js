@@ -9,6 +9,7 @@ import { loadLandmarker, loadVideoFile, processVideo, captureFrame } from './pos
 import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js';
 import { movingSegments, analyzeSprint, analyzeShoot } from './analysis.js';
 import { renderSummary, renderNotes, renderEvents, SkeletonPlayer, rowsToCsv } from './render.js';
+import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js';
 import { gateConfigured, hashMatches, computeHashHex } from './gate.js';
 
 const $ = (id) => document.getElementById(id);
@@ -23,6 +24,9 @@ let cancelled = false;
 let player = null;
 let lastRows = null;
 let objectUrl = null;
+let lastExport = null;      // { data, result } 動画ダウンロード用
+let exportCancelled = false;
+let exporting = false;
 
 function setStatus(msg, isErr = false) {
   const el = $('status');
@@ -79,22 +83,94 @@ $('again-btn').addEventListener('click', () => {
   $('result-card').classList.add('hidden');
   $('skel-card').classList.add('hidden');
   $('events-card').classList.add('hidden');
+  lastExport = null;
+  setDlStatus('');
+  hideDlProgress();
   setStatus('');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 });
-$('csv-btn').addEventListener('click', () => {
-  if (!lastRows) return;
-  const blob = new Blob([rowsToCsv(lastRows)], { type: 'text/csv' });
+/* Blob をファイルとしてダウンロードさせる。
+ * a.download のファイル名を確実に効かせるため、要素をDOMに入れてからクリックする。 */
+function downloadBlob(blob, filename) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'pose_metrics.csv';
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+$('csv-btn').addEventListener('click', () => {
+  if (!lastRows) return;
+  downloadBlob(new Blob([rowsToCsv(lastRows)], { type: 'text/csv' }), 'pose_metrics.csv');
 });
+
+/* ---------- 動画ダウンロード（等速動画・イベント動画） ---------- */
+function setDlStatus(msg, isErr = false) {
+  const el = $('dl-status');
+  el.textContent = msg;
+  el.className = isErr ? 'err' : '';
+}
+function setDlProgress(frac) {
+  $('dl-progress').classList.remove('hidden');
+  $('dl-bar').style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%';
+  $('dl-progress-text').textContent = `生成中… ${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`;
+}
+function hideDlProgress() { $('dl-progress').classList.add('hidden'); }
+function setDlButtonsEnabled(on) {
+  $('dl-realtime').disabled = !on;
+  $('dl-event').disabled = !on;
+}
+function refreshDownloadUi() {
+  hideDlProgress();
+  if (!lastExport) { setDlButtonsEnabled(false); return; }
+  if (!isExportSupported()) {
+    setDlButtonsEnabled(false);
+    setDlStatus(UNSUPPORTED_MSG, true);
+    return;
+  }
+  setDlButtonsEnabled(true);
+  const rt = buildRealtimeTimeline(lastExport.data.segRanges);
+  const ev = buildEventTimeline(lastExport.data.segRanges, lastExport.result.events, APP.videoExport.freezeSec);
+  $('dl-realtime-note').textContent = `約${rt.total.toFixed(1)}秒`;
+  $('dl-event-note').textContent = `約${Math.round(ev.total)}秒（場面${ev.included.length}件）`;
+}
+async function runExport(kind) {
+  if (!lastExport || exporting) return;
+  exporting = true;
+  exportCancelled = false;
+  setDlButtonsEnabled(false);
+  setDlStatus('');
+  setDlProgress(0);
+  try {
+    const out = await exportVideo({
+      kind, video, data: lastExport.data, result: lastExport.result,
+      onProgress: setDlProgress,
+      isCancelled: () => exportCancelled,
+    });
+    downloadBlob(out.blob, out.filename);
+    setDlStatus(`ダウンロードしました（${out.filename}、${out.ext}、約${Math.round(out.durationSec)}秒）。`);
+  } catch (e) {
+    if (e && e.message === 'CANCELLED') setDlStatus('中止しました。');
+    else setDlStatus((e && e.message) || '動画の生成に失敗しました。', true);
+  } finally {
+    exporting = false;
+    hideDlProgress();
+    setDlButtonsEnabled(!!lastExport && isExportSupported());
+  }
+}
+$('dl-realtime').addEventListener('click', () => runExport('realtime'));
+$('dl-event').addEventListener('click', () => runExport('event'));
+$('dl-cancel').addEventListener('click', () => { exportCancelled = true; });
 
 async function run(file) {
   if (mode === 'shoot') return; // シュートは準備中（UIから到達しない保険）
   cancelled = false;
+  lastExport = null;
+  setDlStatus('');
+  hideDlProgress();
   setStatus('');
   $('result-card').classList.add('hidden');
   $('skel-card').classList.add('hidden');
@@ -157,6 +233,16 @@ async function run(file) {
       return { img, lmFull: fullLandmarks(fr, width, height) };
     });
 
+    // 動画ダウンロード用データを用意する
+    lastExport = {
+      data: prepareExportData({
+        frames, rows, segments, width, height,
+        stepSec: APP.sampleStepSec, duration: video.duration,
+      }),
+      result,
+    };
+    refreshDownloadUi();
+
     setStatus(`完了しました（${frames.length}フレーム中 ${detected} フレームで人物を検出）。`);
     $('result-card').scrollIntoView({ behavior: 'smooth' });
   } catch (e) {
@@ -198,6 +284,7 @@ function bindPlayer() {
 function initApp() {
   $('gate').classList.add('hidden');
   $('app').classList.remove('hidden');
+  refreshDownloadUi();
   setMode(mode, false);
   setStatus('種目を選んで動画を入れてください。解析はこの端末の中だけで行われます。');
 }
