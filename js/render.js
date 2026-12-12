@@ -95,17 +95,26 @@ export function renderSummary(el, result, modeId) {
       html += `<p class="detect-line">人物検出 ${d.detected}/${d.total}フレーム（${Math.round(d.rate * 100)}%）</p>`;
     }
   }
-  const cell = (v, range, unit, signed, hold) => hold
-    ? '<td class="hold">判定保留</td>'
-    : `<td class="${isOut(v, range) ? 'out' : ''}">${fmtVal(v, unit, signed)}</td>`;
+  const cell = (v, range, unit, signed, hold, fmt, pct) => {
+    if (hold) return '<td class="hold">判定保留</td>';
+    let text = fmtVal(v, unit, signed);
+    if (fmt === 'ms' && v !== null && v !== undefined) {
+      // 連動のずれ: 符号つき整数ms＋歩行サイクル比
+      text = (v >= 0 ? '+' : '') + Math.round(v) + 'ms';
+      if (pct !== null && pct !== undefined) {
+        text += ` <span class="cell-sub">(${(pct >= 0 ? '+' : '') + Math.round(pct)}%)</span>`;
+      }
+    }
+    return `<td class="${isOut(v, range) ? 'out' : ''}">${text}</td>`;
+  };
   if (modeId === 'sprint') {
     html += '<div class="table-scroll"><table class="stats"><thead><tr><th>項目</th>'
       + '<th><span class="dot l"></span>L</th><th><span class="dot r"></span>R</th><th>目安</th></tr></thead><tbody>';
     for (const r of result.summaryRows) {
       html += `<tr><td>${r.label}</td>`
-        + cell(r.L, r.range, r.unit, r.signed, r.holdL)
-        + (r.single ? '<td>—</td>' : cell(r.R, r.range, r.unit, r.signed, r.holdR))
-        + `<td>${rangeText(r.range, r.unit)}</td></tr>`;
+        + cell(r.L, r.range, r.unit, r.signed, r.holdL, r.fmt, r.pctL)
+        + (r.single ? '<td>—</td>' : cell(r.R, r.range, r.unit, r.signed, r.holdR, r.fmt, r.pctR))
+        + `<td>${r.rangeText || rangeText(r.range, r.unit)}</td></tr>`;
     }
     for (const r of result.extraRows) {
       html += `<tr><td>${r.label}</td>`

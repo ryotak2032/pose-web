@@ -193,14 +193,62 @@ export function thighPeakFrames(rows, side, contacts, segments) {
   return peaks;
 }
 
+/* 腕振り出し（手首が肩に対して最も前に出た瞬間）のフレーム。
+ * イベント検出と連動のずれの計算で共通に使う。分析範囲の外は対象にしない。 */
+export function armForwardPeakFrames(rows, side, direction, segments, fps) {
+  const D = SPRINT.detect;
+  const inSeg = new Array(rows.length).fill(false);
+  for (const [a, b] of segments || []) for (let i = Math.max(0, a); i < Math.min(rows.length, b); i++) inSeg[i] = true;
+  const win = Math.max(3, Math.round(fps * D.winFactor));
+  const wx = smoothArr(col(rows, side + '_wrist_x_rel_shoulder_norm'))
+    .map((v, i) => (inSeg[i] ? v * direction : NaN));
+  if (finiteVals(wx).length < 10) return [];
+  const floor = percentile(wx, D.wristPct);
+  return strictPeaks(wx, win, D.wristProm, floor);
+}
+
+/* 腕と脚の連動ペアリング（純粋関数）。
+ * thighTimesMs: 腿上げピーク時刻（ms、昇順）, armTimesMs: 反対腕の振り出しピーク時刻（ms、昇順）
+ * cycleMs: 同側の歩行サイクル（ms）。許容幅は ±0.5サイクル。
+ *   サイクルが推定できない（null）場合は ±fallbackWindowMs。
+ * 各腿上げピークに最も近い未使用の腕ピークを対応付け、ずれ = 腕 − 腿（ms）を返す。
+ * 正 = 腕が遅れている、負 = 腕が早い。対応付かないピークは捨てる。
+ */
+export function pairSyncLags(thighTimesMs, armTimesMs, cycleMs, fallbackWindowMs = SPRINT.sync.fallbackWindowMs) {
+  const win = (cycleMs && cycleMs > 0) ? cycleMs / 2 : fallbackWindowMs;
+  const used = new Array(armTimesMs.length).fill(false);
+  const pairs = [];
+  for (const t of thighTimesMs) {
+    let best = -1, bestAbs = Infinity;
+    for (let j = 0; j < armTimesMs.length; j++) {
+      if (used[j]) continue;
+      const d = armTimesMs[j] - t;
+      if (Math.abs(d) <= win && Math.abs(d) < bestAbs) { best = j; bestAbs = Math.abs(d); }
+    }
+    if (best >= 0) {
+      used[best] = true;
+      pairs.push({ thighMs: t, armMs: armTimesMs[best], lagMs: armTimesMs[best] - t });
+    }
+  }
+  return pairs;
+}
+
+/* 連動のずれの表示文（場面カード・イベント動画パネルで共用） */
+export function syncLagLine(lagMs) {
+  const guide = SPRINT.sync.guideMs;
+  const v = Math.round(lagMs);
+  const signed = (v >= 0 ? '+' : '') + v + 'ms';
+  if (Math.abs(v) <= guide) return `反対の腕との連動：ずれ ${signed}（ほぼ同時）`;
+  if (v > guide) return `反対の腕との連動：ずれ ${signed}（腕が遅れている）。腕と反対の脚を一緒に前へ`;
+  return `反対の腕との連動：ずれ ${signed}（腕が早い）。腕と反対の脚を一緒に前へ`;
+}
+
 function detectSprintEvents(rows, fps, direction, segments) {
   const D = SPRINT.detect;
   const events = new Map();
-  const win = Math.max(3, Math.round(fps * D.winFactor));
   // 分析範囲の外は検出対象にしない（ピーク判定の基準も範囲内で取る）
   const inSeg = new Array(rows.length).fill(false);
   for (const [a, b] of segments || []) for (let i = Math.max(0, a); i < Math.min(rows.length, b); i++) inSeg[i] = true;
-  const masked = (arr) => arr.map((v, i) => (inSeg[i] ? v : NaN));
   const legMed = median(col(rows, 'leg_full_px')) || 0;
   const drop = legMed > 0 ? legMed * D.toeOffDropFullRatio : 8;
   for (const [side, s] of [['left', 'l'], ['right', 'r']]) {
@@ -229,10 +277,7 @@ function detectSprintEvents(rows, fps, direction, segments) {
   }
   for (const [side, s] of [['left', 'l'], ['right', 'r']]) {
     const sj = s === 'l' ? '左' : '右';
-    const wx = masked(smoothArr(col(rows, side + '_wrist_x_rel_shoulder_norm'))).map((v) => v * direction);
-    if (finiteVals(wx).length < 10) continue;
-    const floor = percentile(wx, D.wristPct);
-    for (const i of strictPeaks(wx, win, D.wristProm, floor)) {
+    for (const i of armForwardPeakFrames(rows, side, direction, segments, fps)) {
       // 腕は脚のイベントと近い時刻に来やすいので、同一フレームだけ避ける
       if (!events.has(i)) events.set(i, '腕振り出し（' + sj + '）');
     }
@@ -399,6 +444,60 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
     if (lp !== null && legMed && lp < 0.5 * legMed) return false;
     return true;
   }));
+  const inSeg = new Array(rows.length).fill(false);
+  for (const [a, b] of segments) for (let i = Math.max(0, a); i < Math.min(rows.length, b); i++) inSeg[i] = true;
+
+  // 連動のずれ: 腿上げピーク（左右）と反対腕の振り出しピークの時間差。
+  // 時刻は実時間（ms）に換算する（スローモーション撮影でも実時間で比べる）。
+  const frameToMs = (i) => i / fpsReal * 1000;
+  // 接地の二重検出などで近接したピークは、200ms以内のものを1つに統合する
+  // （腿上げは値の大きい方、腕は先の方を残す）
+  const dedupeGap = Math.max(1, Math.round(fpsReal * 0.2));
+  const dedupeThigh = (peaks) => {
+    const out = [];
+    for (const p of peaks) {
+      const last = out[out.length - 1];
+      if (last && p.index - last.index <= dedupeGap) {
+        // 統合されたフレーム番号も残す（代表カードがそちらでも連動行を出すため）
+        const merged = [...(last.merged || [last.index]), p.index];
+        if (p.value > last.value) out[out.length - 1] = { ...p, merged };
+        else last.merged = merged;
+      } else out.push({ ...p, merged: [p.index] });
+    }
+    return out;
+  };
+  const dedupeIdx = (idxs) => idxs.filter((v, q) => q === 0 || v - idxs[q - 1] > dedupeGap);
+  const syncBySide = {};
+  const lagByThighIndex = new Map();
+  for (const side of ['left', 'right']) {
+    const oside = side === 'left' ? 'right' : 'left';
+    const thighPeaks = dedupeThigh(
+      thighPeakFrames(rows, side, contactFrames(rows, side, inSeg, fpsSample), segments),
+    );
+    const thighIdx = thighPeaks.map((p) => p.index);
+    const armIdx = dedupeIdx(armForwardPeakFrames(rows, oside, direction, segments, fpsSample));
+    const intervals = [];
+    for (let q = 0; q + 1 < thighIdx.length; q++) intervals.push(frameToMs(thighIdx[q + 1] - thighIdx[q]));
+    const cycleRaw = intervals.length ? median(intervals) : null;
+    // 歩行サイクルとして妥当な範囲（300–2000ms）でなければ推定なしとして扱う
+    const cycleMs = (cycleRaw !== null && cycleRaw >= 300 && cycleRaw <= 2000) ? cycleRaw : null;
+    const pairs = pairSyncLags(thighIdx.map(frameToMs), armIdx.map(frameToMs), cycleMs);
+    for (const p of pairs) {
+      const peak = thighPeaks.find((tp) => tp.index === Math.round(p.thighMs / 1000 * fpsReal));
+      for (const idx of (peak ? peak.merged : [Math.round(p.thighMs / 1000 * fpsReal)])) {
+        lagByThighIndex.set(idx, p.lagMs);
+      }
+    }
+    const lagMed = pairs.length ? median(pairs.map((p) => p.lagMs)) : null;
+    syncBySide[side] = {
+      pairs: pairs.length,
+      lagMs: lagMed === null ? null : Math.round(lagMed),
+      absLagMs: pairs.length ? Math.round(median(pairs.map((p) => Math.abs(p.lagMs)))) : null,
+      cycleMs: cycleMs === null ? null : Math.round(cycleMs),
+      cyclePct: (lagMed !== null && cycleMs) ? Math.round(lagMed / cycleMs * 100) : null,
+    };
+  }
+
   // 代表イベント: 種類×左右ごとに良い例1つと悪い例1つ
   const groups = new Map();
   for (const [i, lb] of raw) {
@@ -416,16 +515,19 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
   const events = [...keep].sort((a, b) => a - b).map((i) => {
     const lb = raw.get(i);
     const hl = sprintHighlight(lb);
+    const lines = sprintEvLines(rows, i, lb);
+    // 腿上げピークには反対腕との連動のずれを添える（ペアが取れた場面のみ）
+    if (lb.startsWith('腿上げ') && lagByThighIndex.has(i)) {
+      lines.push(syncLagLine(lagByThighIndex.get(i)));
+    }
     return {
-      index: i, label: lb, lines: sprintEvLines(rows, i, lb),
+      index: i, label: lb, lines,
       red: sprintRedLabels(lb), highlight: hl.bones, focus: hl.focus,
       timeS: rows[i].time_s,
     };
   });
 
   // 集計
-  const inSeg = new Array(rows.length).fill(false);
-  for (const [a, b] of segments) for (let i = Math.max(0, a); i < Math.min(rows.length, b); i++) inSeg[i] = true;
   const segVals = (key) => rows.filter((r, i) => inSeg[i]).map((r) => fnum(r, key)).filter((v) => v !== null);
 
   function metricContacts(side) {
@@ -484,6 +586,15 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
     { label: '接地時膝角度', L: kl, R: kr, range: R.kneeContact, unit: '°', holdL: hold.holdL, holdR: hold.holdR },
     { label: '接地位置（股関節比）', L: pl, R: pr, range: R.contactPos, unit: '', signed: true, holdL: hold.holdL, holdR: hold.holdR },
     { label: '肘角度中央値', L: elL, R: elR, range: R.elbow, unit: '°', holdL: hold.lowDetection, holdR: hold.lowDetection },
+    {
+      // 連動のずれ: 腿上げピークと反対腕ピークの差（正=腕が遅い）。目安は暫定。
+      label: '連動のずれ', L: syncBySide.left.lagMs, R: syncBySide.right.lagMs,
+      range: R.syncLag, unit: 'ms', fmt: 'ms', provisional: SPRINT.sync.provisional,
+      rangeText: `±${SPRINT.sync.guideMs}ms（暫定）`,
+      pctL: syncBySide.left.cyclePct, pctR: syncBySide.right.cyclePct,
+      holdL: hold.lowDetection || syncBySide.left.pairs < SPRINT.sync.minPairs,
+      holdR: hold.lowDetection || syncBySide.right.pairs < SPRINT.sync.minPairs,
+    },
     { label: '体幹前傾', L: trunk, R: null, range: R.trunk, unit: '°', single: true, holdL: hold.lowDetection },
   ];
   const extraRows = [
@@ -524,7 +635,19 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
   if (kneeMax.length && Math.max(...kneeMax) > R.kneeContact[1] + TOL) {
     found.push({ ...byId('sprint_knee_stiff'), dev: Math.max(...kneeMax) - (R.kneeContact[1] + TOL), valueText: `接地時膝 左${fmt0(kl)} / 右${fmt0(kr)}（目安 150–170°）` });
   }
-  found.sort((a, b) => b.dev - a.dev);
+  // 連動のずれ: 優先度は脛・肘などの課題より下（prio=1）。
+  // それらが目安内のときにだけ最優先課題として浮上する。
+  const syncSides = ['left', 'right'].filter((sd) => syncBySide[sd].pairs >= SPRINT.sync.minPairs);
+  const syncAbsMax = syncSides.length ? Math.max(...syncSides.map((sd) => syncBySide[sd].absLagMs)) : null;
+  if (!hold.lowDetection && syncAbsMax !== null && syncAbsMax > SPRINT.sync.issueMs) {
+    const fmtMs = (v) => (v === null ? '—' : (v >= 0 ? '+' : '') + v + 'ms');
+    found.push({
+      ...byId('sprint_arm_leg_sync'), prio: 1, dev: (syncAbsMax - SPRINT.sync.issueMs) / 10,
+      valueText: `連動のずれ 左${fmtMs(syncBySide.left.lagMs)} / 右${fmtMs(syncBySide.right.lagMs)}（目安 ±${SPRINT.sync.guideMs}ms・暫定）`,
+    });
+    bad.push('腕と脚の連動がずれている');
+  }
+  found.sort((a, b) => ((a.prio || 0) - (b.prio || 0)) || (b.dev - a.dev));
   const issues = hold.lowDetection ? [] : found.slice(0, 2);
   const top = issues.length ? issues[0] : (hold.lowDetection ? null : { ...SPRINT.maintain, valueText: '主要な数値は目安内' });
   const guidance = { issues: top && !issues.length ? [top] : issues, top, provisional: false, hold: hold.lowDetection };
@@ -568,7 +691,7 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
       row('体幹', 'trunk', 'trunk_lean_deg', null),
     ];
   }
-  return { segments, segmentTimes: segmentTimes(rows, segments), direction, events, summaryRows, extraRows, notes, guidance, detection, hold, cue, metricFn };
+  return { segments, segmentTimes: segmentTimes(rows, segments), direction, events, summaryRows, extraRows, notes, guidance, detection, hold, cue, metricFn, sync: syncBySide };
 }
 
 /* =====================================================================

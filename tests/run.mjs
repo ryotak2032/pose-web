@@ -3,7 +3,7 @@
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex } from '../js/metrics.js';
 import { parseModeParam } from '../js/config.js';
-import { movingSegments, analyzeSprint, analyzeShoot, holdJudgment } from '../js/analysis.js';
+import { movingSegments, analyzeSprint, analyzeShoot, holdJudgment, pairSyncLags, syncLagLine } from '../js/analysis.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt } from '../js/video_export.js';
 import { fitRect } from '../js/render.js';
 
@@ -442,6 +442,71 @@ console.log('[video] comments / mime / filename');
   ok(f2.w === 1280 && f2.h === 720 && f2.x === 0 && f2.y === 0, 'fitRect 16:9 exact');
   const f3 = fitRect(720, 1280, 1280, 720);
   ok(f3.h === 720 && f3.w === 405, 'fitRect portrait into landscape', JSON.stringify(f3));
+}
+
+/* ============ v0.1.4: 連動のずれ（腕と脚のペアリング） ============ */
+console.log('[sync] arm-leg lag pairing');
+{
+  // 完全同期 → ずれ0
+  const p0 = pairSyncLags([0, 1000, 2000], [0, 1000, 2000], 1000);
+  ok(p0.length === 3 && p0.every((p) => p.lagMs === 0), 'exact sync -> lag 0', JSON.stringify(p0));
+  // 腕が80ms遅い → +80
+  const p1 = pairSyncLags([0, 1000], [80, 1080], 1000);
+  ok(p1.length === 2 && p1.every((p) => p.lagMs === 80), 'arm 80ms late -> +80', JSON.stringify(p1));
+  // 腕が早い → 負
+  const p2 = pairSyncLags([500, 1500], [380, 1380], 1000);
+  ok(p2.length === 2 && p2.every((p) => p.lagMs === -120), 'arm early -> negative lag', JSON.stringify(p2));
+  // 許容幅（±0.5サイクル）の外は対応付かない
+  const p3 = pairSyncLags([0], [600], 1000);
+  ok(p3.length === 0, 'arm peak outside +-0.5 cycle is unpaired', JSON.stringify(p3));
+  const p3b = pairSyncLags([0, 1000], [480], 1000);
+  ok(p3b.length === 1 && p3b[0].thighMs === 0 && p3b[0].lagMs === 480, 'nearest thigh peak wins the arm peak', JSON.stringify(p3b));
+  // サイクル不明時は ±250ms にフォールバック
+  ok(pairSyncLags([0], [200], null).length === 1, 'fallback window pairs within 250ms');
+  ok(pairSyncLags([0], [300], null).length === 0, 'fallback window rejects beyond 250ms');
+  // 腕ピークは再利用しない
+  const p4 = pairSyncLags([0, 100], [50], 1000);
+  ok(p4.length === 1, 'arm peak is not reused for two thigh peaks', JSON.stringify(p4));
+  // 左右は別々に計算する（左脚×右腕、右脚×左腕で独立）
+  const leftPairs = pairSyncLags([0, 1000], [30, 1030], 1000);   // 左脚と右腕
+  const rightPairs = pairSyncLags([500, 1500], [380, 1380], 1000); // 右脚と左腕
+  ok(leftPairs.every((p) => p.lagMs === 30) && rightPairs.every((p) => p.lagMs === -120),
+    'left/right sides paired independently');
+  // 表示文の言い分け
+  ok(syncLagLine(35).includes('+35ms') && syncLagLine(35).includes('ほぼ同時'), 'sync line: within guide', syncLagLine(35));
+  ok(syncLagLine(120).includes('腕が遅れている'), 'sync line: arm late', syncLagLine(120));
+  ok(syncLagLine(-120).includes('腕が早い'), 'sync line: arm early', syncLagLine(-120));
+  // パネル分類: ほぼ同時=いい点、遅れている=悪い点＋改善点の合図
+  const cg = classifyEventLines([syncLagLine(20), syncLagLine(150)]);
+  ok(cg.good.some((l) => l.includes('ほぼ同時')), 'classify: sync within guide is good', JSON.stringify(cg));
+  ok(cg.bad.some((l) => l.includes('遅れている')), 'classify: arm late is bad');
+  ok(cg.cues.some((l) => l.includes('一緒に前へ')), 'classify: sync cue extracted', JSON.stringify(cg.cues));
+}
+{
+  // 合成歩行への組み込み（腕の位相が脚より遅れる作りなので、ずれは正で大きい）
+  const frames = gaitFrames();
+  const rows = buildRows(frames, 1);
+  const res = analyzeSprint(rows, movingSegments(rows, 30), 1, 30, 30);
+  const syncRow = res.summaryRows.find((r) => r.label === '連動のずれ');
+  ok(!!syncRow, 'summary has 連動のずれ row');
+  ok(syncRow && syncRow.range[0] === -50 && syncRow.range[1] === 50 && syncRow.unit === 'ms',
+    'sync row guide is +-50ms', JSON.stringify(syncRow));
+  ok(syncRow && near(syncRow.L, 100, 300), 'sync lag L positive (arm late in synthetic gait)', String(syncRow && syncRow.L));
+  ok(syncRow && near(syncRow.R, 100, 300), 'sync lag R positive', String(syncRow && syncRow.R));
+  ok(syncRow && syncRow.pctL !== null && syncRow.pctL > 5, 'sync row has cycle %', String(syncRow && syncRow.pctL));
+  ok(res.sync.left.pairs >= 3 && res.sync.right.pairs >= 3, 'sync pairs >= 3 per side',
+    JSON.stringify(res.sync));
+  const thighCards = res.events.filter((e) => e.label.startsWith('腿上げピーク'));
+  ok(thighCards.length >= 1 && thighCards.every((e) => e.lines.some((l) => l.includes('反対の腕との連動'))),
+    'thigh-peak cards carry sync line', JSON.stringify(thighCards.map((e) => e.lines)));
+  // 課題提示: 連動は脛より優先度が下（脛が課題のとき最優先にはならない）
+  const ids = res.guidance.issues.map((g) => g.id);
+  ok(ids.includes('sprint_arm_leg_sync'), 'sync issue surfaced in guidance', ids.join(','));
+  ok(res.guidance.top.id !== 'sprint_arm_leg_sync' || !ids.includes('sprint_shin_back'),
+    'sync issue does not outrank shin issue', ids.join(','));
+  const syncIssue = res.guidance.issues.find((g) => g.id === 'sprint_arm_leg_sync');
+  ok(syncIssue && syncIssue.checkMetric === 'syncLag' && syncIssue.point === '腕と反対の脚を一緒に前へ',
+    'sync issue has stable check metric + point');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

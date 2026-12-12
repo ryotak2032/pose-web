@@ -146,6 +146,7 @@ td.out{color:var(--red);font-weight:700}
 .pos-line{font-size:15px;color:var(--on-surface);font-weight:500;margin:0 0 4px}
 .detect-line{font-size:14px;color:var(--on-surface-variant);margin:0 0 12px}
 td.hold{color:var(--on-surface-variant);font-style:italic;font-size:13px}
+td .cell-sub{color:var(--on-surface-variant);font-size:12px}
 .guidance{margin-top:10px;border-bottom:none!important}
 .issue{background:var(--surface-container-low);border-radius:var(--radius-inner);padding:18px 20px;margin-top:12px;line-height:1.65}
 .issue-head{font-weight:500;color:var(--on-surface);margin-bottom:4px}
