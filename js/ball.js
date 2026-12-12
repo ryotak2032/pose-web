@@ -149,7 +149,7 @@ function expandedBox(b) {
   };
 }
 
-function buildMotionTracks(grayFrames, personBoxes) {
+export function buildMotionTracks(grayFrames, personBoxes) {
   const w = grayFrames[0].w, h = grayFrames[0].h;
   const aspect = h / w;
   const tracks = [];
@@ -213,12 +213,12 @@ function buildMotionTracks(grayFrames, personBoxes) {
   return tracks;
 }
 
-function scoreMotionTracks(tracks, aspect, opts) {
+export function scoreMotionTracks(tracks, aspect, opts) {
   let best = null;
   for (const tr of tracks) {
     if (tr.length < 4) continue;
     const dur = tr[tr.length - 1].t - tr[0].t;
-    if (dur <= 0 || dur > 1.6) continue;
+    if (dur <= 0 || dur > 1.0) continue;
     const disp = Math.hypot(
       tr[tr.length - 1].x - tr[0].x,
       (tr[tr.length - 1].y - tr[0].y) * aspect);
@@ -229,7 +229,39 @@ function scoreMotionTracks(tracks, aspect, opts) {
     const avgSpeed = path / dur;
     if (disp < 0.15 || avgSpeed < 0.55) continue;
     if (tr[0].y < 0.22) continue;
-    let score = disp * Math.min(avgSpeed, 2);
+    let score = disp * Math.min(avgSpeed, 3);
+    // 人物の脚のトラックは面積が途中で跳ね上がる（ボールと合流）。
+    // ボール単体のトラックは面積が比較的そろう。
+    const ns = tr.map((p) => p.n || 0).sort((a, b) => a - b);
+    const medN = ns[Math.floor(ns.length / 2)] || 1;
+    if (ns[ns.length - 1] / medN > 2.5) score *= 0.45;
+    // 静止していた場所から突然動き出すのがボール。開始点付近が
+    // 動き出し前から動いていたトラック（人物の脚など）は減点する。
+    if (opts.grayFrames && opts.grayFrames.length) {
+      const frames = opts.grayFrames;
+      const w = frames[0].w, h = frames[0].h;
+      const cx = Math.round(tr[0].x * w), cy = Math.round(tr[0].y * h);
+      const rad = Math.max(4, Math.round(w * 0.035));
+      const acts = [];
+      for (let i = 1; i < frames.length; i++) {
+        const t = frames[i].t;
+        if (t < tr[0].t - 0.65 || t > tr[0].t - 0.1) continue;
+        let sum = 0, cnt = 0;
+        for (let yy = Math.max(0, cy - rad); yy < Math.min(h, cy + rad); yy++) {
+          for (let xx = Math.max(0, cx - rad); xx < Math.min(w, cx + rad); xx++) {
+            sum += Math.abs(frames[i].gray[yy * w + xx] - frames[i - 1].gray[yy * w + xx]);
+            cnt++;
+          }
+        }
+        if (cnt) acts.push(sum / cnt);
+      }
+      if (acts.length >= 3) {
+        acts.sort((a, b) => a - b);
+        const medAct = acts[Math.floor(acts.length / 2)];
+        if (medAct > 6) score *= 0.4;
+        else if (medAct < 2.5) score *= 1.35;
+      }
+    }
     const medBw = tr.map((p) => p.bw || 0.05).sort((a, b) => a - b)[Math.floor(tr.length / 2)];
     score *= 0.04 / (0.04 + medBw);
     if (opts.staticCandidates) {
@@ -253,7 +285,7 @@ export function detectBallByMotion(grayFrames, opts = {}) {
   let personMasked = false;
   if (opts.personBoxes && opts.personBoxes.length) {
     const maskedBest = scoreMotionTracks(
-      buildMotionTracks(grayFrames, opts.personBoxes), aspect, opts);
+      buildMotionTracks(grayFrames, opts.personBoxes), aspect, { ...opts, grayFrames });
     if (maskedBest) {
       personMasked = true;
       let match = null, matchHits = 0;
@@ -281,7 +313,7 @@ export function detectBallByMotion(grayFrames, opts = {}) {
         ? { ...maskedBest, tr: match } : maskedBest;
     }
   }
-  if (!best) best = scoreMotionTracks(plainTracks, aspect, opts);
+  if (!best) best = scoreMotionTracks(plainTracks, aspect, { ...opts, grayFrames });
   if (!best) return null;
 
   const tr = best.tr;
@@ -290,8 +322,33 @@ export function detectBallByMotion(grayFrames, opts = {}) {
   const dt01 = Math.max(0.001, tr[1].t - tr[0].t);
   const vx = (tr[1].x - tr[0].x) / dt01;
   const vy = (tr[1].y - tr[0].y) / dt01;
-  const x = Math.max(0, Math.min(1, tr[0].x - vx * dt01 * 0.2));
-  const y = Math.max(0, Math.min(1, tr[0].y - vy * dt01 * 0.2));
+  let x = Math.max(0, Math.min(1, tr[0].x - vx * dt01 * 0.2));
+  let y = Math.max(0, Math.min(1, tr[0].y - vy * dt01 * 0.2));
+  // 開始点の差分重心は蹴り足に引っ張られてずれる。動き出し直前の
+  // フレームで、開始点近くの明るい塊（静止ボール）を探して補正する。
+  {
+    const preIdx = tr[0].i - 1;
+    const fr = grayFrames[preIdx] || grayFrames[preIdx - 1];
+    if (fr) {
+      const mask = new Uint8Array(w * h);
+      for (let py = 0; py < h; py++) {
+        for (let px = 0; px < w; px++) {
+          if (Math.abs(px / w - x) > 0.14 || Math.abs(py / h - y) > 0.13) continue;
+          if (fr.gray[py * w + px] > 185) mask[py * w + px] = 1;
+        }
+      }
+      const comps = motionComponents(mask, w, h).filter((c) => {
+        const areaRatio = c.n / (w * h);
+        return areaRatio > 0.0003 && areaRatio < 0.012
+          && c.bw < 0.09 && c.bh < 0.12;
+      }).sort((a, b) => Math.hypot(a.cx - x, (a.cy - y) * aspect)
+        - Math.hypot(b.cx - x, (b.cy - y) * aspect));
+      if (comps.length
+        && Math.hypot(comps[0].cx - x, (comps[0].cy - y) * aspect) < 0.035) {
+        x = comps[0].cx; y = comps[0].cy;
+      }
+    }
+  }
   const areas = tr.map((p) => p.n).sort((a, b) => a - b);
   const medArea = areas[Math.floor(areas.length / 2)];
   const r = Math.max(0.012, Math.min(0.09, Math.sqrt(medArea / Math.PI) / w));

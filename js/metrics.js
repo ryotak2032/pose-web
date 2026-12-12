@@ -214,7 +214,10 @@ export function buildRows(frames, direction) {
       row.trunk_lean_deg = r1(Math.atan2(direction * (shMid[0] - hipMid[0]), hipMid[1] - shMid[1]) * 180 / Math.PI);
       row.leg_len_px = r1(leg);
       row.leg_full_px = r1(leg * fr.crop.box / OUT);
-      if (torso) row.shoulder_width_ratio = r3(Math.abs(P.l_sh[0] - P.r_sh[0]) / torso);
+      if (torso) {
+        row.shoulder_width_ratio = r3(Math.abs(P.l_sh[0] - P.r_sh[0]) / torso);
+        row.hip_width_ratio = r3(Math.abs(P.l_hip[0] - P.r_hip[0]) / torso);
+      }
       row.neck_angle_deg = r1(angleDeg(P.nose, shMid, hipMid));
       if (leg) row.hip_height_norm = r3(hipMid[1] / leg);
       for (const [side, s] of [['left', 'l'], ['right', 'r']]) {

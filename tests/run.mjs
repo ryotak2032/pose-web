@@ -5,7 +5,7 @@ import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstD
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
 import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot, impactSoftWording } from '../js/analysis.js';
 import { detectBall, detectBallByMotion, isPlausibleBall } from '../js/ball.js';
-import { parseMp4Fps, snapFps, effectiveSampleFps } from '../js/fps.js';
+import { parseMp4Fps, snapFps, effectiveSampleFps, sampleFpsFor } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt, prepareExportData } from '../js/video_export.js';
 import { fitRect, eventTableRows } from '../js/render.js';
@@ -418,14 +418,14 @@ console.log('[video] timeline plan');
   // イベント: 再生+静止の並びと合計（区間長 + 2秒×件数）
   const et = buildEventTimeline([[1.5, 5.6]], [ev(2.5), ev(4.0)], 2.0);
   ok(et.steps.map((s) => s.type).join(',') === 'play,freeze,play,freeze,play', 'event steps alternate play/freeze', et.steps.map((s) => s.type).join(','));
-  ok(near(et.total, 4.1 + 4.0, 4.1 + 4.0), 'event total = segment + freeze*count', String(et.total));
+  ok(near(et.total, 4.1 * 2 + 4.0, 12.2), 'event total = segment*2 (slow) + freeze*count', String(et.total));
   ok(et.steps[0].next && et.steps[0].next.timeS === 2.5, 'play step knows next event');
   ok(et.steps[4].next === null, 'last play step has no next event');
   // outStart が連続する
   let cont = true;
   for (let i = 1; i < et.steps.length; i++) {
     const prev = et.steps[i - 1];
-    const prevDur = prev.type === 'play' ? prev.to - prev.from : prev.dur;
+    const prevDur = prev.dur;
     if (Math.abs(et.steps[i].outStart - (prev.outStart + prevDur)) > 1e-9) cont = false;
   }
   ok(cont, 'event steps outStart is continuous');
@@ -433,32 +433,32 @@ console.log('[video] timeline plan');
   // 範囲外イベントは除外される
   const et2 = buildEventTimeline([[1.5, 5.6]], [ev(0.5), ev(3.0), ev(9.0)], 2.0);
   ok(et2.included.length === 1 && et2.included[0].timeS === 3.0, 'events outside segments excluded');
-  ok(near(et2.total, 4.1 + 2.0, 4.1 + 2.0), 'excluded events do not add freeze time', String(et2.total));
+  ok(near(et2.total, 4.1 * 2 + 2.0, 10.2), 'excluded events do not add freeze time', String(et2.total));
 
   // 区間開始ちょうどのイベント: 最初に静止する（0秒再生なし）
   const et3 = buildEventTimeline([[2, 6]], [ev(2.0)], 2.0);
   ok(et3.steps[0].type === 'freeze' && et3.steps.length === 2, 'event at segment start freezes first');
-  ok(near(et3.total, 6.0, 6.0), 'event at start total', String(et3.total));
+  ok(near(et3.total, 10.0, 10.0), 'event at start total (slow play)', String(et3.total));
 
   // 区間終端ちょうどのイベント: 最後まで再生してから静止
   const et4 = buildEventTimeline([[2, 6]], [ev(6.0)], 2.0);
   ok(et4.steps.map((s) => s.type).join(',') === 'play,freeze', 'event at segment end freezes last');
-  ok(near(et4.total, 6.0, 6.0), 'event at end total', String(et4.total));
+  ok(near(et4.total, 10.0, 10.0), 'event at end total (slow play)', String(et4.total));
 
   // 複数区間: 順序と連結
   const et5 = buildEventTimeline([[0, 2], [5, 9]], [ev(7.0), ev(1.0)], 2.0);
   ok(et5.included.map((e) => e.timeS).join(',') === '1,7', 'multi-segment events sorted and concatenated', et5.included.map((e) => e.timeS).join(','));
-  ok(near(et5.total, 2 + 4 + 4, 2 + 4 + 4), 'multi-segment total', String(et5.total));
+  ok(near(et5.total, (2 + 4) * 2 + 4, 16), 'multi-segment total (slow)', String(et5.total));
   ok(et5.steps.filter((s) => s.type === 'freeze').length === 2, 'multi-segment freeze count');
 
   // 同時刻イベント: 静止が連続する
   const et6 = buildEventTimeline([[0, 4]], [ev(2.0, '接地（左）'), ev(2.0, '離地（右）')], 2.0);
   ok(et6.steps.map((s) => s.type).join(',') === 'play,freeze,freeze,play', 'same-time events freeze sequentially');
-  ok(near(et6.total, 8.0, 8.0), 'same-time total', String(et6.total));
+  ok(near(et6.total, 12.0, 12.0), 'same-time total (slow)', String(et6.total));
 
   // イベントなし: 再生のみ
   const et7 = buildEventTimeline([[1, 3]], [], 2.0);
-  ok(et7.steps.length === 1 && et7.steps[0].type === 'play' && near(et7.total, 2, 2), 'no events = play only');
+  ok(et7.steps.length === 1 && et7.steps[0].type === 'play' && near(et7.total, 4, 4), 'no events = slow play only');
 
   // segmentRangesOf: 終端は最終フレーム+1ステップ
   const rows = Array.from({ length: 10 }, (_, i) => ({ time_s: i / 30 }));
@@ -467,14 +467,14 @@ console.log('[video] timeline plan');
 
   // timelineAt: 出力時刻→ステップと元動画時刻
   const tl = buildEventTimeline([[1.5, 5.6]], [ev(2.5), ev(4.0)], 2.0);
-  // steps: play 1.5-2.5 (out 0-1), freeze@2.5 (1-3), play 2.5-4.0 (3-4.5), freeze@4.0 (4.5-6.5), play 4.0-5.6 (6.5-8.1)
+  // steps(2倍スロー): play 1.5-2.5 (out 0-2), freeze@2.5 (2-4), play 2.5-4.0 (4-7), freeze@4.0 (7-9), play 4.0-5.6 (9-12.2)
   ok(timelineAt(tl, 0).step.type === 'play' && near(timelineAt(tl, 0).vt, 1.5, 1.5), 'timelineAt start of play');
-  ok(near(timelineAt(tl, 0.5).vt, 2.0, 2.0), 'timelineAt mid play maps to video time', String(timelineAt(tl, 0.5).vt));
-  ok(timelineAt(tl, 1.0).step.type === 'freeze' && timelineAt(tl, 1.0).vt === 2.5, 'timelineAt freeze start');
-  ok(timelineAt(tl, 2.9).step.type === 'freeze' && timelineAt(tl, 2.9).vt === 2.5, 'timelineAt during freeze holds frame');
-  ok(timelineAt(tl, 3.0).step.type === 'play' && near(timelineAt(tl, 3.0).vt, 2.5, 2.5), 'timelineAt resumes after freeze');
-  ok(timelineAt(tl, 5.0).step.type === 'freeze' && timelineAt(tl, 5.0).vt === 4.0, 'timelineAt second freeze');
-  ok(near(timelineAt(tl, 8.1).vt, 5.6, 5.6), 'timelineAt end clamps to segment end', String(timelineAt(tl, 8.1).vt));
+  ok(near(timelineAt(tl, 1.0).vt, 2.0, 2.0), 'timelineAt mid slow play maps to video time', String(timelineAt(tl, 1.0).vt));
+  ok(timelineAt(tl, 2.0).step.type === 'freeze' && timelineAt(tl, 2.0).vt === 2.5, 'timelineAt freeze start');
+  ok(timelineAt(tl, 3.9).step.type === 'freeze' && timelineAt(tl, 3.9).vt === 2.5, 'timelineAt during freeze holds frame');
+  ok(timelineAt(tl, 4.0).step.type === 'play' && near(timelineAt(tl, 4.0).vt, 2.5, 2.5), 'timelineAt resumes after freeze');
+  ok(timelineAt(tl, 7.0).step.type === 'freeze' && timelineAt(tl, 7.0).vt === 4.0, 'timelineAt second freeze');
+  ok(near(timelineAt(tl, 12.2).vt, 5.6, 5.6), 'timelineAt end clamps to segment end', String(timelineAt(tl, 12.2).vt));
   ok(near(timelineAt(tl, 99).vt, 5.6, 5.6), 'timelineAt beyond total clamps');
   ok(timelineAt(tl, -1).vt === 1.5, 'timelineAt negative clamps to start');
   const tl2 = buildRealtimeTimeline([[0, 2], [5, 9]]);
@@ -864,6 +864,10 @@ console.log('[effective sample fps / leg swap / speed sanity]');
   ok(effectiveSampleFps(30, 240, 30) === 240, '240 slow-mo played at 30');
   ok(effectiveSampleFps(30, 120, 30) === 120, '120 slow-mo played at 30');
   ok(effectiveSampleFps(30, 240, null) === 30, 'unknown playback assumes realtime');
+  ok(sampleFpsFor(60, 59.94) === 60, '60fps material sampled at 60/s');
+  ok(sampleFpsFor(30, 30) === 30, '30fps material sampled at 30/s');
+  ok(sampleFpsFor(240, 30) === 60, '240 slow-mo sampled at 60/s playback');
+  ok(sampleFpsFor(120, 120) === 60, '120fps capped at 60/s');
   ok(estimateBallSpeed(78.8) === null, 'absurd foot speed held');
   ok(estimateBallSpeed(20) !== null, 'plausible foot speed shown');
   const prev = {
@@ -1041,12 +1045,28 @@ console.log('[impact soft wording consistency]');
 
 console.log('[camera angle auto]');
 {
-  const rows = (v) => Array.from({ length: 30 }, () => ({ shoulder_width_ratio: v }));
-  ok(classifyCameraAngle(rows(0.15)).angle === 'side', 'narrow shoulders -> side');
-  ok(classifyCameraAngle(rows(0.47)).angle === 'diag', 'mid shoulders -> diag');
-  ok(classifyCameraAngle(rows(0.8)).angle === 'rear', 'wide shoulders -> rear');
-  ok(classifyCameraAngle(rows(0.36)) === null, 'boundary -> null');
+  const rows = (v, hip) => Array.from({ length: 30 }, () => ({
+    shoulder_width_ratio: v, hip_width_ratio: hip,
+  }));
+  ok(classifyCameraAngle(rows(0.15, 0.05)).angle === 'side', 'narrow shoulders -> side');
+  ok(classifyCameraAngle(rows(0.47, 0.2)).angle === 'diag', 'mid shoulders -> diag');
+  ok(classifyCameraAngle(rows(0.85, 0.38)).angle === 'rear', 'wide shoulders+hips -> rear');
+  ok(classifyCameraAngle(rows(0.8, 0.08)).angle === null,
+    'wide shoulders but narrow hips -> not rear (uncertain)');
   ok(classifyCameraAngle(rows(null)) === null, 'no data -> null');
+  // 長い動画: 大半はカメラ向きで立っているが、助走中（腰が横移動）は真横
+  const longSide = [];
+  for (let i = 0; i < 90; i++) {
+    longSide.push({ shoulder_width_ratio: 0.8, hip_width_ratio: 0.36,
+      hip_full_x: 500, leg_full_px: 300, time_actual_s: i / 10 });
+  }
+  for (let i = 0; i < 20; i++) {
+    longSide.push({ shoulder_width_ratio: 0.25, hip_width_ratio: 0.08,
+      hip_full_x: 500 + i * 60, leg_full_px: 300, time_actual_s: 9 + i / 10 });
+  }
+  const longRes = classifyCameraAngle(longSide);
+  ok(longRes.angle === 'side' && longRes.diag.moving,
+    'long video standing + side approach -> side', JSON.stringify(longRes));
 }
 
 console.log('[kicking foot pre-estimate]');

@@ -213,3 +213,14 @@ export function effectiveSampleFps(sampleFps, captureFps, playbackFps) {
   if (!playbackFps || playbackFps <= 0) return sampleFps;
   return sampleFps * captureFps / playbackFps;
 }
+
+/* 解析サンプリングレート（再生時間あたり）。
+ * 素材のfpsを上限60まで尊重する（60fps素材は60/秒で読む。
+ * 2026-12-12 ユーザー決定）。120/240fps撮影のスローモーションは
+ * 全体60/秒（実時間換算では撮影fps比でさらに密になる）。
+ * 下限30/秒。 */
+export function sampleFpsFor(captureFps, playbackFps) {
+  if (captureFps && captureFps >= 120) return 60;
+  const native = playbackFps || captureFps || 30;
+  return Math.max(30, Math.min(60, Math.round(native)));
+}

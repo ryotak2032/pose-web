@@ -1071,29 +1071,81 @@ export function combineBallSpeed(footEst, ballDirectMs, opts = {}) {
 }
 
 
-/* 撮影角度の自動判定: 肩の左右の広がり（胴体長比）から分類する。
- * 真横では左右の肩が重なって小さく、真後ろでは肩幅ぶん広い。
- * 助走開始付近の安定したフレーム（前半）で中央値を取る。
- * 自信が持てない場合は null（手動選択のままにする）。 */
+/* 撮影角度の自動判定: 肩・腰の左右の広がり（胴体長比）から分類する。
+ * 真横では左右が重なって小さく、真後ろでは肩幅ぶん広い。
+ * 注意（2026-12-12 実映像で真横を真後ろと誤判定）:
+ *  - 長い動画では、助走前後にカメラを向いて立っている局面が大半を
+ *    占め、全フレームの下位四分位でも肩が広いままになる。
+ *    そのため腰が横方向に速く動いている局面（助走・キック動作中）
+ *    だけに絞って判定する。
+ *  - 真横が標準の撮り方なので、真後ろは強い証拠があるときだけ出す。
+ *    迷ったら null（判定できません）にして手動選択に回す。
+ * 戻り値: { angle, ratio, diag: {...} } | { angle: null, diag } | null
+ * diag は確認画面の小さい診断表示用。 */
 export function classifyCameraAngle(rows) {
-  const vals = [];
-  for (const r of rows) {
-    if (r && typeof r.shoulder_width_ratio === 'number'
-      && isFinite(r.shoulder_width_ratio)) vals.push(r.shoulder_width_ratio);
+  if (!rows || !rows.length) return null;
+  const pts = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || typeof r.shoulder_width_ratio !== 'number'
+      || !isFinite(r.shoulder_width_ratio)) continue;
+    // 腰の横方向速度（画面幅/秒に近い量。hip_full_x は元動画px）
+    let hipVx = null;
+    const prev = rows[i - 1], next = rows[i + 1];
+    if (prev && next
+      && typeof prev.hip_full_x === 'number' && typeof next.hip_full_x === 'number'
+      && typeof prev.time_actual_s === 'number' && typeof next.time_actual_s === 'number'
+      && next.time_actual_s > prev.time_actual_s
+      && typeof r.leg_full_px === 'number' && r.leg_full_px > 0) {
+      hipVx = Math.abs(next.hip_full_x - prev.hip_full_x)
+        / (next.time_actual_s - prev.time_actual_s) / r.leg_full_px; // 脚長/秒
+    }
+    pts.push({
+      sh: r.shoulder_width_ratio,
+      hip: typeof r.hip_width_ratio === 'number' && isFinite(r.hip_width_ratio)
+        ? r.hip_width_ratio : null,
+      hipVx,
+    });
   }
-  if (vals.length < 8) return null;
-  vals.sort((a, b) => a - b);
-  // 助走開始は体がカメラを向いていて真横でも肩が広く見えるため、
-  // 最も横向きになる局面（下位四分位）で判定する。真後ろでは
-  // 全局面で肩幅が広いままになる。
-  const q1 = vals[Math.floor(vals.length * 0.25)];
-  const med = vals[Math.floor(vals.length / 2)];
-  if (q1 < 0.35) return { angle: 'side', ratio: Math.round(q1 * 100) / 100 };
-  if (q1 > 0.62) return { angle: 'rear', ratio: Math.round(q1 * 100) / 100 };
-  if (q1 >= 0.42 && q1 <= 0.55 && med < 0.75) {
-    return { angle: 'diag', ratio: Math.round(q1 * 100) / 100 };
+  if (pts.length < 8) return null;
+  // 動作中の局面に絞る: 腰が横に動いている上位フレーム。
+  // 真後ろ撮影では腰の横移動が小さいので、その場合は全フレームで見る
+  // （ただし真後ろ判定には下の強い条件を課す）。
+  const moving = pts.filter((p) => p.hipVx !== null && p.hipVx > 0.35);
+  const active = moving.length >= 8 ? moving : pts;
+  const sorted = (arr) => arr.slice().sort((a, b) => a - b);
+  const q = (arr, f) => arr.length
+    ? arr[Math.min(arr.length - 1, Math.floor(arr.length * f))] : null;
+  const shVals = sorted(active.map((p) => p.sh));
+  const hipVals = sorted(active.map((p) => p.hip).filter((v) => v !== null));
+  const p15 = q(shVals, 0.15);
+  const med = q(shVals, 0.5);
+  const hipP15 = q(hipVals, 0.15);
+  const hipMed = q(hipVals, 0.5);
+  const diag = {
+    n: pts.length, activeN: active.length,
+    shP15: Math.round(p15 * 100) / 100,
+    shMed: Math.round(med * 100) / 100,
+    hipP15: hipP15 === null ? null : Math.round(hipP15 * 100) / 100,
+    hipMed: hipMed === null ? null : Math.round(hipMed * 100) / 100,
+    moving: moving.length >= 8,
+  };
+  // 真横: 最も横向きの局面で肩が十分重なる。腰も重なっていれば確実。
+  if (p15 < 0.42 && (hipP15 === null || hipP15 < 0.30)) {
+    return { angle: 'side', ratio: diag.shP15, diag };
   }
-  return null; // 境界付近は判定できない
+  // 真後ろ: 動作中でも肩が広いまま＋腰も広い＋中央値も広い、の全部。
+  // 肩だけ広い（助走で体が開く等）では真後ろと言わない。
+  if (p15 > 0.68 && med > 0.78
+    && hipP15 !== null && hipP15 > 0.26 && hipMed > 0.32) {
+    return { angle: 'rear', ratio: diag.shP15, diag };
+  }
+  // 斜め後ろ: 中間域で安定している場合のみ
+  if (p15 >= 0.45 && p15 <= 0.62 && med < 0.80
+    && (hipP15 === null || hipP15 >= 0.16)) {
+    return { angle: 'diag', ratio: diag.shP15, diag };
+  }
+  return { angle: null, ratio: diag.shP15, diag };
 }
 
 /* 解析前チェック用の蹴る足の事前推定。粗いサンプリングの計測行から、

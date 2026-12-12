@@ -530,7 +530,9 @@ export async function scanGrayFrames(video, opts = {}) {
   if (!vw || !vh || !isFinite(duration) || duration <= 0) return [];
   const w = 320;
   const h = Math.max(2, Math.round(w * vh / vw / 2) * 2);
-  const stepSec = Math.max(1 / 15, duration / 90);
+  // 走査間隔は動画の長さによらず1/15秒固定。長い動画で間隔を粗くすると
+  // ボールがフレーム間で飛びすぎて追跡がつながらない（実映像で失敗）。
+  const stepSec = 1 / 15;
   const total = Math.max(2, Math.floor(duration / stepSec));
   const canvas = document.createElement('canvas');
   canvas.width = w; canvas.height = h;
@@ -552,14 +554,16 @@ export async function scanGrayFrames(video, opts = {}) {
   // シークしたりすると、提示フレームと時刻ラベルがずれて差分追跡が
   // 壊れる（実測でボール位置が大きくずれた）。
   if (typeof video.requestVideoFrameCallback === 'function'
-    && opts.sequential === true) {
+    && opts.sequential !== false) {
     try {
       dbg('seek0');
       await seekTo(video, 0);
       dbg('play');
       video.muted = true;
       video.playsInline = true;
-      video.playbackRate = 1;
+      // 長い動画は速く再生して走査時間を抑える（提示フレームの
+      // mediaTimeでラベル付けするので時刻は正確なまま）
+      video.playbackRate = Math.min(3, Math.max(1.5, duration / 6));
       await new Promise((resolve, reject) => {
         let settled = false;
         let watchdog = null;
@@ -591,7 +595,7 @@ export async function scanGrayFrames(video, opts = {}) {
           video.requestVideoFrameCallback(onFrame);
         };
         video.addEventListener('ended', () => finish(), { once: true });
-        setTimeout(() => finish(new Error('SCAN_TIMEOUT')), 20000);
+        setTimeout(() => finish(new Error('SCAN_TIMEOUT')), 30000);
         arm();
         video.requestVideoFrameCallback(onFrame);
         video.play().catch(finish);
@@ -613,9 +617,11 @@ export async function scanGrayFrames(video, opts = {}) {
     if (opts.isCancelled && opts.isCancelled()) throw new Error('CANCELLED');
     const presented = await seekPresentedFrame(
       video, Math.min(duration - 0.001, i * stepSec), 400);
-    await waitPresentedFrame(video, 200);
-    await nextPaint();
-    grab(presented);
+    // 提示直後に取り込む（待つと次のフレームに進んで時刻とずれる）。
+    // 同じ提示時刻の重複は差分追跡を壊すので捨てる。
+    if (!frames.length || presented > frames[frames.length - 1].t + 0.01) {
+      grab(presented);
+    }
     dbg('seek ' + i + '/' + total);
     if (opts.onProgress) opts.onProgress(i + 1, total);
     if (i % 10 === 0) await yieldPaint();

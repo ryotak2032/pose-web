@@ -67,15 +67,16 @@ export function buildRealtimeTimeline(segRanges) {
   const steps = [];
   let out = 0;
   for (const [from, to] of segRanges || []) {
-    steps.push({ type: 'play', from, to, outStart: out, next: null });
+    steps.push({ type: 'play', from, to, rate: 1, dur: to - from, outStart: out, next: null });
     out += to - from;
   }
   return { steps, total: out, included: [] };
 }
 
-/* イベント動画: 再生し、代表イベントの場面で freezeSec 秒止める。
+/* イベント動画: 2倍スロー（rate=0.5）で再生し、代表イベントの場面で
+ * freezeSec 秒止める（静止時間はそのまま）。
  * 範囲外（許容0.1秒を超える）のイベントは含めない。 */
-export function buildEventTimeline(segRanges, events, freezeSec) {
+export function buildEventTimeline(segRanges, events, freezeSec, rate = 0.5) {
   const steps = [];
   const included = [];
   let out = 0;
@@ -86,8 +87,9 @@ export function buildEventTimeline(segRanges, events, freezeSec) {
     for (const e of segEvs) {
       const at = Math.min(Math.max(e.timeS, from), to);
       if (at > cursor + 1e-6) {
-        steps.push({ type: 'play', from: cursor, to: at, outStart: out, next: e });
-        out += at - cursor;
+        steps.push({ type: 'play', from: cursor, to: at, rate,
+          dur: (at - cursor) / rate, outStart: out, next: e });
+        out += (at - cursor) / rate;
         cursor = at;
       }
       steps.push({ type: 'freeze', at, event: e, outStart: out, dur: freezeSec });
@@ -95,8 +97,9 @@ export function buildEventTimeline(segRanges, events, freezeSec) {
       included.push(e);
     }
     if (to > cursor + 1e-6) {
-      steps.push({ type: 'play', from: cursor, to, outStart: out, next: null });
-      out += to - cursor;
+      steps.push({ type: 'play', from: cursor, to, rate,
+        dur: (to - cursor) / rate, outStart: out, next: null });
+      out += (to - cursor) / rate;
     }
   }
   return { steps, total: out, included };
@@ -109,10 +112,10 @@ export function timelineAt(timeline, outT) {
   if (!steps.length) return null;
   const t = Math.max(0, Math.min(outT, timeline.total));
   for (const step of steps) {
-    const dur = step.type === 'play' ? step.to - step.from : step.dur;
+    const dur = step.dur ?? (step.type === 'play' ? step.to - step.from : 0);
     if (t < step.outStart + dur || step === steps[steps.length - 1]) {
       const vt = step.type === 'play'
-        ? Math.min(step.to, step.from + (t - step.outStart))
+        ? Math.min(step.to, step.from + (t - step.outStart) * (step.rate || 1))
         : step.at;
       return { step, vt };
     }
@@ -369,7 +372,7 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
  * rVFC が止まった場合はタイマー側でも描き続けて録画を途切れさせない。 */
 async function playStep(video, step, onFrame, isCancelled) {
   await seekTo(video, step.from);
-  video.playbackRate = 1;
+  video.playbackRate = step.rate || 1;
   await video.play();
   await new Promise((resolve, reject) => {
     let done = false;
@@ -554,9 +557,10 @@ async function recordTimeline(canvas, video, timeline, drawAt, cand, { onProgres
       if (recErr) throw recErr;
       if (step.type === 'play') {
         await playStep(video, step, (vt) => {
-          drawAt(step, vt, step.outStart + (vt - step.from));
+          const outT = step.outStart + (vt - step.from) / (step.rate || 1);
+          drawAt(step, vt, outT);
           pump();
-          if (onProgress) onProgress((step.outStart + (vt - step.from)) / timeline.total);
+          if (onProgress) onProgress(outT / timeline.total);
         }, isCancelled);
       } else {
         await freezeStep(video, step, (el) => {
@@ -583,7 +587,7 @@ export async function exportVideo({ kind, video, data, result, onProgress, isCan
   if (!isExportSupported()) throw new Error(UNSUPPORTED_MSG);
   const VE = APP.videoExport;
   const timeline = kind === 'event'
-    ? buildEventTimeline(data.segRanges, result.events, VE.freezeSec)
+    ? buildEventTimeline(data.segRanges, result.events, VE.freezeSec, VE.eventSlowRate)
     : buildRealtimeTimeline(data.segRanges);
   if (!timeline.steps.length) throw new Error('分析範囲が見つかりませんでした。もう一度解析してください。');
   const canvas = document.createElement('canvas');

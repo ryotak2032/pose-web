@@ -17,14 +17,13 @@ import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks }
 import { movingSegments, analyzeSprint, classifyCameraAngle, estimateKickingFoot, analyzeKick, appendHistory, previousSameSide } from './analysis.js';
 import { detectBall, detectBallByMotion, isPlausibleBall, BALL_CONF_OK } from './ball.js';
 import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js';
-import { detectFpsFromFile, snapFps, effectiveSampleFps } from './fps.js';
+import { detectFpsFromFile, snapFps, effectiveSampleFps, sampleFpsFor } from './fps.js';
 import { drawReportPages, canvasesToPdfBlob, pdfFilename } from './pdf.js';
 import { buildNotionText } from './notion_copy.js';
 import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js';
 
 const $ = (id) => document.getElementById(id);
 const video = $('src');
-const SAMPLE_FPS = Math.round(1 / APP.sampleStepSec);
 const HISTORY_KEY = 'pose-web-kick-history-v1';
 const HEIGHT_KEY = 'pose-web-height-cm';
 
@@ -375,6 +374,16 @@ function withTimeout(promise, ms) {
   ]);
 }
 
+
+/* 角度判定の診断表示（スクリーンショットで原因が分かるように小さい文字で） */
+function angleDiagText(auto) {
+  if (!auto || !auto.diag) return '';
+  const d = auto.diag;
+  return `（判定根拠: 肩の開き ${d.shP15}〜${d.shMed}`
+    + (d.hipP15 !== null ? ` / 腰の開き ${d.hipP15}〜${d.hipMed}` : '')
+    + ` / 動作中${d.activeN}フレーム）`;
+}
+
 /* 解析前の確認画面。動画を読み込んだら自動判定（ボール位置・蹴る足・
  * 撮影角度・撮影fps・進行方向）を一通り行い、結果を1画面に並べて
  * 人間が間違いを直してから「この内容で解析する」で本解析に入る
@@ -486,7 +495,7 @@ async function autoDetectBall(stillCurrent, personBoxes) {
               `ボールの動きから位置を探しています…（${Math.min(99, Math.round(done / total * 100))}%）`;
           }
         },
-      }), 15000);
+      }), 28000);
       if (!stillCurrent() || token !== ballFrameToken) return;
       if (ballPos && ballPos.source === 'tap') return;
       const statics = ballPos ? [{ x: ballPos.x, y: ballPos.y }] : [];
@@ -502,7 +511,8 @@ async function autoDetectBall(stillCurrent, personBoxes) {
       ballDirectMs = motion.ballSpeedMs;
       ballDepthSuspected = !!motion.depthSuspected;
       $('ball-status').textContent =
-        '自動で見つけました（丸の位置）。違う場合は画面のボールをタップしてください。';
+        '自動で見つけました（丸の位置）。違う場合は画面のボールをタップしてください。'
+        + `（検出の信頼度 ${motion.confidence} / 追跡${motion.trackFrames}フレーム）`;
       updateBallMarker();
       // 動き出す直前のフレームを表示して確認しやすくする
       const dur = ballVideo.duration || video.duration;
@@ -631,15 +641,17 @@ async function autoDetectPose(stillCurrent, opts = {}) {
     // 撮影角度
     if (!angleManual) {
       const auto = classifyCameraAngle(rows);
-      if (auto) {
+      if (auto && auto.angle) {
         angle = auto.angle;
         document.querySelectorAll('input[name="angle"]').forEach((r) => {
           r.checked = r.value === angle;
         });
         const label = { side: '真横', diag: '斜め後ろ', rear: '真後ろ' }[angle];
-        $('angle-note').textContent = `自動判定：${label}。違う場合は選び直してください`;
+        $('angle-note').textContent =
+          `自動判定：${label}。違う場合は選び直してください${angleDiagText(auto)}`;
       } else {
-        $('angle-note').textContent = '自動判定できませんでした。手で選んでください';
+        $('angle-note').textContent =
+          `自動判定できませんでした。手で選んでください${angleDiagText(auto)}`;
       }
     } else {
       $('angle-note').textContent = '手で選択中です';
@@ -710,13 +722,17 @@ async function showBallFrame(frac, autoDetect) {
     new Promise((r) => setTimeout(() => r(null), 1200)),
   ]);
   if (token !== ballFrameToken || (ballPos && ballPos.source === 'tap')) return;
-  const found = img ? detectBall(img) : null;
+  let found = img ? detectBall(img) : null;
+  // 画面下端・上部の候補はボールが抜けた跡などの誤検出が多い
+  if (found && (found.y > 0.92 || found.y < 0.3)) found = null;
   if (found && found.confidence >= BALL_CONF_OK) {
     ballPos = { ...found, source: 'auto' };
     $('ball-status').textContent = '自動で見つけました（丸の位置）。違う場合は画面のボールをタップしてください。';
   } else if (found) {
-    ballPos = { ...found, source: 'auto-low' };
-    $('ball-status').textContent = '候補が曖昧です（丸の位置）。違う場合は画面のボールをタップしてください。';
+    // 信頼度が低い候補はマーカーを出さない（間違った丸が一番困る）
+    if (!ballPos) {
+      $('ball-status').textContent = '自動で特定できませんでした。画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
+    }
   } else {
     if (!ballPos) {
       $('ball-status').textContent = '自動で特定できませんでした。画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
@@ -1135,7 +1151,8 @@ async function runAnalysis() {
     // 逃さないようサンプリングを密にする（通常は30/秒）
     const fpsChecked0 = document.querySelector('input[name="fps"]:checked');
     const captureFps0 = fpsChecked0 ? (parseInt(fpsChecked0.value, 10) || 30) : 30;
-    const sampleFps = (mode === 'kick' && captureFps0 >= 120) ? 60 : SAMPLE_FPS;
+    // 素材fpsを上限60まで尊重（60fps素材は60/秒。スプリントも同じ）
+    const sampleFps = sampleFpsFor(captureFps0, playbackFps);
     const { frames, width, height, detected } = await processVideo(video, landmarker, {
       stepSec: 1 / sampleFps,
       // キックは短い映像で、インパクト時刻と速度の再現性が重要。
@@ -1177,7 +1194,7 @@ async function runAnalysis() {
 
     if (mode === 'kick' && !angleManual) {
       const auto = classifyCameraAngle(rows);
-      if (auto) {
+      if (auto && auto.angle) {
         angle = auto.angle;
         document.querySelectorAll('input[name="angle"]').forEach((r) => {
           r.checked = r.value === angle;
