@@ -15,7 +15,7 @@
 import { APP } from './config.js';
 import { fullLandmarks, interp, movingAvg, LM_NAMES, firstDetectedIndex } from './metrics.js';
 import { drawSkeletonFrame, drawEventPanel, eventTableRows, fitRect, FONT_STACK } from './render.js';
-import { yieldPaint } from './pose.js';
+import { yieldPaint, waitPresentedFrame } from './pose.js';
 
 export const UNSUPPORTED_MSG = 'このブラウザでは動画の生成に対応していません。Chrome/Safariの最新版でお試しください。';
 
@@ -359,7 +359,7 @@ function seekTo(video, t) {
     video.addEventListener('seeked', finish);
     video.currentTime = Math.max(0, Math.min(video.duration - 0.001, t));
     setTimeout(finish, 1500);
-  });
+  }).then(() => waitPresentedFrame(video, 150));
 }
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));

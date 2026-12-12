@@ -334,12 +334,12 @@ export async function renderEvents(el, events, metricFn, getKeyframe) {
     // キーフレーム描画（人物周辺クロップ + 骨格）
     try {
       const kf = await getKeyframe(ev.index);
-      if (kf) drawKeyframe(canvas, kf.img, kf.lmFull, ev);
+      if (kf) drawKeyframe(canvas, kf.img, kf.lmFull, ev, kf.ball);
     } catch (e) { /* 画像が取れなくてもカードは残す */ }
   }
 }
 
-function drawKeyframe(canvas, img, lmFull, ev) {
+function drawKeyframe(canvas, img, lmFull, ev, ball) {
   const ctx = canvas.getContext('2d');
   const W = img.width, H = img.height;
   const pts = {};
@@ -351,19 +351,51 @@ function drawKeyframe(canvas, img, lmFull, ev) {
     minY = Math.min(minY, lmFull[k][1]); maxY = Math.max(maxY, lmFull[k][1]);
   }
   if (!Object.keys(pts).length) { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); return; }
-  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-  // キャンバスの縦横比に合うクロップを人物の周りに取る
+  // 人物が画面高の約50%になる画角（2026-12-12 ユーザー指定。
+  // 従来は約74%で拡大しすぎだった）。頭上に余白を取り、
+  // キックではボールも画角に入るよう中心を寄せる。
   const ratio = canvas.width / canvas.height; // 表示アスペクト
-  let bh = (maxY - minY) * 1.35;
+  const personH = Math.max(0.05, maxY - minY);
+  let bh = personH / 0.5;
   let bw = bh * (H / W) * ratio;
-  if (bw < (maxX - minX) * 1.5) { bw = (maxX - minX) * 1.5; bh = bw * (W / H) / ratio; }
+  if (bw < (maxX - minX) * 1.6) { bw = (maxX - minX) * 1.6; bh = bw * (W / H) / ratio; }
   bw = Math.min(1, bw); bh = Math.min(1, bh);
+  let cx = (minX + maxX) / 2;
+  // 中心は人物中心より少し上（頭上余白）。足元も切れない範囲で
+  let cy = (minY + maxY) / 2 - bh * 0.04;
+  if (ball && isFinite(ball.x) && isFinite(ball.y)) {
+    // ボールも入るよう画角を広げる。広げすぎる場合（人物が小さく
+    // ボールが画面下に離れている等）は人物優先で、中心は寄せない
+    // （寄せると人物が画角から外れる。2026-12-12 実映像で確認）。
+    const top = Math.min(minY, ball.y - 0.03);
+    const bottom = Math.max(maxY, ball.y + 0.03);
+    const bhNeed = (bottom - top) * 1.08;
+    if (bhNeed <= bh * 1.8) {
+      bh = Math.min(1, Math.max(bh, bhNeed));
+      bw = Math.min(1, Math.max(bw, bh * (H / W) * ratio));
+      cy = (top + bottom) / 2 - bh * 0.02;
+    }
+    const left = Math.min(minX, ball.x - 0.03);
+    const right = Math.max(maxX, ball.x + 0.03);
+    const bwNeed = (right - left) * 1.08;
+    if (bwNeed <= bw * 1.8) {
+      bw = Math.min(1, Math.max(bw, bwNeed));
+      cx = (left + right) / 2;
+    }
+  }
   const x0 = Math.max(0, Math.min(1 - bw, cx - bw / 2)) * W;
   const y0 = Math.max(0, Math.min(1 - bh, cy - bh / 2)) * H;
   const sw = bw * W, sh = bh * H;
   ctx.fillStyle = '#111';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, x0, y0, sw, sh, 0, 0, canvas.width, canvas.height);
+  if (img.isBlackFrame) {
+    // iOS Safari+HEVC等で画像が取れない場合。骨格だけでも見せる
+    ctx.fillStyle = '#F0F4F9';
+    ctx.font = `500 ${Math.round(canvas.width / 40)}px sans-serif`;
+    ctx.fillText('この場面の画像を取得できませんでした（骨格のみ表示）', 16, 28);
+  } else {
+    ctx.drawImage(img, x0, y0, sw, sh, 0, 0, canvas.width, canvas.height);
+  }
   const mapped = {};
   for (const k of Object.keys(pts)) {
     mapped[k] = [(pts[k][0] * W - x0) / sw * canvas.width, (pts[k][1] * H - y0) / sh * canvas.height];

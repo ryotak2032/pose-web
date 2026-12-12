@@ -98,6 +98,42 @@ function seekTo(video, t) {
   });
 }
 
+/* シークして、実際に提示されたフレームの時刻（rVFC mediaTime）を返す。
+ * iOS Safariでは seeked が来ても提示フレームが遅れることがあり、
+ * 名目時刻を実時刻として記録すると骨格と画像・速度がずれる。
+ * rVFCが使えない環境では currentTime を返す。必ず上限時間で戻る。 */
+export function seekPresentedFrame(video, t, timeoutMs = 700) {
+  return new Promise((resolve) => {
+    let done = false;
+    let presented = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve(typeof presented === 'number' ? presented : video.currentTime);
+    };
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      const cb = (now, meta) => {
+        if (done) return;
+        const mt = meta && typeof meta.mediaTime === 'number' ? meta.mediaTime : null;
+        // シーク前のフレームが先に来たら、目標に近い提示をもう1回待つ
+        if (mt !== null && Math.abs(mt - t) > 0.2 && presented === null) {
+          presented = mt;
+          video.requestVideoFrameCallback(cb);
+          return;
+        }
+        presented = mt;
+        finish();
+      };
+      video.requestVideoFrameCallback(cb);
+    }
+    seekTo(video, t).then(() => {
+      // rVFCが来ない環境向け: seeked後少し待って諦める
+      setTimeout(finish, typeof video.requestVideoFrameCallback === 'function' ? 250 : 0);
+    });
+    setTimeout(finish, timeoutMs);
+  });
+}
+
 export function loadVideoFile(video, file) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
@@ -257,8 +293,8 @@ export async function processVideo(video, landmarker, opts) {
   }
   for (let i = nextIdx; i < total; i++) {
     if (isCancelled && isCancelled()) throw new Error('CANCELLED');
-    await seekTo(video, Math.min(duration - 0.001, i * stepSec));
-    processSample(i, video.currentTime);
+    const presented = await seekPresentedFrame(video, Math.min(duration - 0.001, i * stepSec));
+    processSample(i, presented);
     await report(i);
   }
   tsCursor += Math.round(total * stepSec * 1000) + 1000;
@@ -301,6 +337,7 @@ export async function qualityCheck(video, landmarker) {
   for (let i = 0; i < n; i++) {
     const t = Math.min(duration - 0.001, start + (i / n) * span);
     await seekTo(video, t);
+    await waitPresentedFrame(video, 150);
     const crop = tracker.next();
     ctx.drawImage(video, crop.x0, crop.y0, crop.box, crop.box, 0, 0, 512, 512);
     let lm = null;
@@ -330,7 +367,7 @@ export async function qualityCheck(video, landmarker) {
 /* シーク先のフレームが実際に提示されるまで待つ。
  * Safari等では seeked の直後に描くと前のフレームが残ることがあり、
  * 人物と骨格がずれる原因になる。rVFC が来なければ短い待ちで諦める。 */
-function waitPresentedFrame(video, timeoutMs = 400) {
+export function waitPresentedFrame(video, timeoutMs = 400) {
   return new Promise((resolve) => {
     if (typeof video.requestVideoFrameCallback !== 'function') {
       setTimeout(resolve, 50);
@@ -419,22 +456,30 @@ export async function captureFrame(video, tSec) {
   video.playsInline = true;
   const offsets = [0, 0.05, -0.05, 0.15];
   let canvas = null;
+  let best = null; // 黒くないが時刻がずれた候補（最後の手段）
   for (const off of offsets) {
     const t = Math.max(0, Math.min(video.duration - 0.001, target + off));
-    await seekTo(video, t);
-    await waitPresentedFrame(video, 800);
+    // 実提示時刻（rVFC mediaTime）で着地を確認する。名目時刻で描くと
+    // iOSでは提示遅れ分だけ人物と骨格がずれる。
+    let presented = await seekPresentedFrame(video, t, 900);
     await nextPaint();
-    if (Math.abs(video.currentTime - t) > 0.06) {
-      await seekTo(video, t);
-      await waitPresentedFrame(video, 800);
+    if (Math.abs(presented - t) > 0.06) {
+      presented = await seekPresentedFrame(video, t, 900);
       await nextPaint();
     }
     canvas = drawVideoFrame(video);
-    if (!isBlackFrame(canvas)) { canvas.isBlackFrame = false; return canvas; }
+    canvas.tActual = presented;
+    if (!isBlackFrame(canvas)) {
+      canvas.isBlackFrame = false;
+      if (Math.abs(presented - target) <= 0.06) return canvas;
+      if (!best) best = canvas;
+    }
   }
+  if (best) return best;
   // 再生経由の回避策
   await playThroughTo(video, target);
   canvas = drawVideoFrame(video);
+  canvas.tActual = video.currentTime;
   canvas.isBlackFrame = isBlackFrame(canvas);
   return canvas;
 }

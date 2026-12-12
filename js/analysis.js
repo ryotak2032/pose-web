@@ -757,20 +757,67 @@ const SIDE_S = {
 
 /* 足（つま先）の速さ（脚長/秒）。元動画座標で測る（クロップ追従に影響されない）。
  * 実時間換算は fpsReal（スローモーション撮影でも実時間の速さになる）。 */
-function footSpeed(rows, side, fpsReal, direction = 1, forwardOnly = false) {
-  const fx = col(rows, side + '_toe_full_x');
-  const fy = col(rows, side + '_toe_full_y');
+function footSpeed(rows, side, fpsReal, direction = 1, forwardOnly = false, fpsSample = 30) {
+  // つま先座標を軽く平滑化してから微分する（小さい人物では
+  // ランドマークの揺れがそのまま速度の跳ね上がりになるため）
+  const rawX = interp(col(rows, side + '_toe_full_x'));
+  const rawY = interp(col(rows, side + '_toe_full_y'));
+  const smX = movingAvg(rawX, 3), smY = movingAvg(rawY, 3);
+  const fx = rawX.map((v, i) => (v + smX[i]) / 2);
+  const fy = rawY.map((v, i) => (v + smY[i]) / 2);
   const leg = col(rows, 'leg_full_px');
+  const tAct = col(rows, 'time_actual_s');
   const sp = new Array(rows.length).fill(NaN);
   for (let i = 1; i < rows.length; i++) {
-    if (isFinite(fx[i]) && isFinite(fx[i - 1]) && isFinite(leg[i]) && leg[i] > 0) {
-      const vx = direction * (fx[i] - fx[i - 1]);
-      const vy = fy[i] - fy[i - 1];
+    // 2サンプル分の変位で測る。人物が小さい映像では1サンプル変位が
+    // ランドマークの揺れに埋もれて速度が跳ね上がるため。
+    const j = i - 1;
+    if (isFinite(fx[i]) && isFinite(fx[j]) && isFinite(leg[i]) && leg[i] > 0) {
+      const vx = direction * (fx[i] - fx[j]);
+      const vy = fy[i] - fy[j];
+      // 実提示時刻の間隔で割る。iOS Safariのシーク方式では提示フレームが
+      // 名目時刻からずれて「重複→跳び」になりやすく、名目dtで割ると
+      // 跳びのフレームで速度が跳ね上がる（実機で95km/h表示の原因）。
+      const nominal = (i - j) / fpsSample;
+      let dt = (isFinite(tAct[i]) && isFinite(tAct[j])) ? tAct[i] - tAct[j] : nominal;
+      if (dt < 0.25 * nominal) continue; // 重複フレームは欠測扱い
+      dt = Math.max(0.85 * nominal, Math.min(1.6 * nominal, dt));
       // 真横では前方成分を主信号にする（バックスイングの後方への速さをインパクトと誤認しないため）
-      sp[i] = (forwardOnly ? Math.hypot(Math.max(0, vx), 0.5 * vy) : Math.hypot(vx, vy)) * fpsReal / leg[i];
+      sp[i] = (forwardOnly ? Math.hypot(Math.max(0, vx), 0.5 * vy) : Math.hypot(vx, vy))
+        * fpsReal / (leg[i] * dt * fpsSample);
     }
   }
   return smoothArr(sp, 2);
+}
+
+/* インパクト時刻の精密化。足速度ピークはボール接触の少し前に来るため、
+ * ピークそのままだと「ボールに触れる前」の場面になることがある
+ * （2026-12-12 iPhone実機指摘）。ボール位置が分かればつま先が最も
+ * 近づくフレームを、なければ速度がピークから落ち始める直前を選ぶ。 */
+export function refineImpact(rows, kick, imp, back, fpsSample, ball, videoW, videoH, kickSpeed) {
+  const hi = Math.min(rows.length - 1, imp + Math.round(fpsSample * 0.13));
+  if (ball && videoW && videoH) {
+    const fx = col(rows, kick + '_toe_full_x');
+    const fy = col(rows, kick + '_toe_full_y');
+    const legPx = median(col(rows, 'leg_full_px')) || 0;
+    const bx = ball.x * videoW, by = ball.y * videoH;
+    let best = -1, bestD = Infinity;
+    for (let i = Math.max(back + 1, imp - 1); i <= hi; i++) {
+      if (!isFinite(fx[i]) || !isFinite(fy[i])) continue;
+      const d = Math.hypot(fx[i] - bx, fy[i] - by);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    // ボールらしい近さまで寄っている場合だけ採用（誤タップ・誤検出対策）
+    if (best >= 0 && legPx > 0 && bestD < legPx * 0.8) return best;
+  }
+  if (kickSpeed && isFinite(kickSpeed[imp]) && kickSpeed[imp] > 0) {
+    for (let i = imp + 1; i <= hi; i++) {
+      if (isFinite(kickSpeed[i]) && kickSpeed[i] < kickSpeed[imp] * 0.65) {
+        return Math.max(imp, i - 1);
+      }
+    }
+  }
+  return imp;
 }
 
 function supportContact(rows, support, backswingI, fps) {
@@ -817,11 +864,11 @@ export function lastStepStart(rows, support, contact, fps) {
   return i;
 }
 
-function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction = 1, angle = 'side') {
+function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction = 1, angle = 'side', ballInfo = null, relax = 0) {
   const D = KICK.detect;
   const speeds = {
-    left: footSpeed(rows, 'left', fpsReal),
-    right: footSpeed(rows, 'right', fpsReal)
+    left: footSpeed(rows, 'left', fpsReal, direction, false, fpsSample),
+    right: footSpeed(rows, 'right', fpsReal, direction, false, fpsSample)
   };
   const both = rows.map((_, i) => {
     if (sideOverride) return speeds[sideOverride][i];
@@ -831,7 +878,12 @@ function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction
     return isFinite(a) ? a : b;
   });
   const win = Math.max(3, Math.round(fpsSample * D.winFactor));
-  const cands = strictPeaks(both, win, D.footSpeedProm, D.footSpeedMin);
+  let cands = strictPeaks(both, win, D.footSpeedProm * (relax ? 0.45 : 1), D.footSpeedMin * (relax ? 0.6 : 1));
+  if (relax >= 2 && !cands.length) {
+    let bi = -1, bv = -Infinity;
+    both.forEach((v, i) => { if (isFinite(v) && v > bv) { bv = v; bi = i; } });
+    if (bi >= 0 && bv >= D.footSpeedMin * 0.6) cands = [bi];
+  }
   const impacts = [];
   for (const i of cands) {
     if (impacts.length && i - impacts[impacts.length - 1] < fpsSample * D.impactMergeSec) {
@@ -845,7 +897,7 @@ function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction
     const th = col(rows, kick + '_thigh_lift_deg');
     // 真横では、腿が後ろにある間の足の速さピークはバックスイング側の動きなので
     // インパクト候補から外す（腿が前へ振れてきているピークだけを残す）
-    if (angle === 'side' && isFinite(th[imp]) && th[imp] < -20) continue;
+    if (angle === 'side' && isFinite(th[imp]) && th[imp] < (relax ? -35 : -20)) continue;
     const lo = Math.max(0, imp - Math.round(fpsSample * D.backswingWindowSec));
     const hi = Math.max(lo + 1, imp - Math.round(fpsSample * D.backswingEndSec));
     const seg = th.slice(lo, hi);
@@ -866,22 +918,27 @@ function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction
     // - バックスイング最大からインパクトまで最低2サンプルある
     // - 腿がバックスイング位置から25°以上前へ振れている
     // - インパクト時のつま先が軸足の足首と大きく離れた高さにない
-    if (imp - back < 2) continue;
-    if (isFinite(th[imp]) && isFinite(th[back]) && th[imp] - th[back] < 25) continue;
+    if (imp - back < (relax ? 1 : 2)) continue;
+    if (isFinite(th[imp]) && isFinite(th[back]) && th[imp] - th[back] < (relax ? 12 : 25)) continue;
     {
       const toeY = col(rows, kick + '_toe_full_y')[imp];
       const supY = col(rows, support + '_ankle_full_y')[imp];
       const legPx = median(col(rows, 'leg_full_px')) || 0;
       if (isFinite(toeY) && isFinite(supY) && legPx > 0
-        && Math.abs(toeY - supY) > legPx * 0.45) continue;
+        && Math.abs(toeY - supY) > legPx * (relax ? 0.65 : 0.45)) continue;
     }
+    const impact = refineImpact(rows, kick, imp, back, fpsSample,
+      ballInfo ? ballInfo.ball : null,
+      ballInfo ? ballInfo.videoW : null,
+      ballInfo ? ballInfo.videoH : null,
+      speeds[kick]);
     trials.push({
       kick,
       support,
       step,
       contact,
       backswing: back,
-      impact: imp,
+      impact,
       footSpeedPeak: Math.round(both[imp] * 100) / 100,
     });
   }
@@ -923,7 +980,7 @@ export function chainAnalysis(rows, t, fpsSample, fpsReal, direction = 1, angle 
   };
   const thighW = deriv(t.kick + '_thigh_lift_deg');
   const shankW = deriv(t.kick + '_shin_angle_deg');
-  const footSp = footSpeed(rows, t.kick, fpsReal, direction, angle === 'side');
+  const footSp = footSpeed(rows, t.kick, fpsReal, direction, angle === 'side', fpsSample);
   const peakIn = (arr) => {
     let bi = from,
       bv = -Infinity;
@@ -1221,7 +1278,16 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
   const angle = opts.angle || 'side';
   const heightCm = opts.heightCm || KICK.speed.defaultHeightCm;
   const direction = opts.direction || 1;
-  let trials = findKickTrials(rows, fpsSample, fpsReal, opts.sideOverride || null, direction, angle);
+  const ballInfo = { ball: opts.ball || null, videoW: opts.videoW, videoH: opts.videoH };
+  let trials = findKickTrials(rows, fpsSample, fpsReal, opts.sideOverride || null, direction, angle, ballInfo);
+  if (!trials.length) {
+    // 人物が小さい映像等で検出が不安定な場合の緩和リトライ
+    // （通常条件で見つかればこちらは使わない）
+    trials = findKickTrials(rows, fpsSample, fpsReal, opts.sideOverride || null, direction, angle, ballInfo, 1);
+    if (!trials.length) {
+      trials = findKickTrials(rows, fpsSample, fpsReal, opts.sideOverride || null, direction, angle, ballInfo, 2);
+    }
+  }
   // 助走中の脚の振りをキックと誤認しないよう、最も速いピークの6割未満の候補は除く
   if (trials.length > 1) {
     const maxPeak = Math.max(...trials.map((t) => t.footSpeedPeak));

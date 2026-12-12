@@ -10,7 +10,7 @@
  * ドロップゾーンとは別に追加で表示する。
  * ===================================================================== */
 import { APP, KICK, parseModeParam, analysisProgressPct } from './config.js';
-import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck } from './pose.js';
+import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, isBlackFrame, waitPresentedFrame } from './pose.js';
 import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js';
 import { movingSegments, analyzeSprint, analyzeKick, appendHistory, previousSameSide } from './analysis.js';
 import { detectBall, BALL_CONF_OK } from './ball.js';
@@ -36,7 +36,6 @@ let objectUrl = null;
 let selectedFile = null;    // 選択中の動画（種目を切り替えても残る）
 let videoLoaded = false;
 let ballPos = null;         // {x,y,r,source} 正規化座標。タップが常に優先
-let ballFrameImg = null;
 let lastExport = null;      // { data, result } 動画ダウンロード用
 let exportCancelled = false;
 let exporting = false;
@@ -251,10 +250,83 @@ function estimateFpsByPlayback() {
   });
 }
 
-/* ---------- ボール位置の確認（キックのみ） ---------- */
+/* ---------- ボール位置の確認（キックのみ） ----------
+ * 表示は canvas ではなく <video> 要素そのものを使う。
+ * iPhone Safari + HEVC(mov) では video→canvas の drawImage が
+ * 真っ黒になることがあるが（2026-12-12 実機で再発）、video要素の
+ * 表示自体は問題ないため。タップは重ねたオーバーレイで受け、
+ * 正規化座標に変換する。自動検出だけ canvas 経由で短時間試し、
+ * 取れなければタップ指定に切り替える（待たせない）。 */
+const ballVideo = $('ball-video');
+
+function syncBallVideo() {
+  if (objectUrl && ballVideo.dataset.src !== objectUrl) {
+    ballVideo.dataset.src = objectUrl;
+    ballVideo.src = objectUrl;
+  }
+  if (video.videoWidth && video.videoHeight) {
+    $('ball-stage').style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  }
+}
+
+function pauseBallVideo() {
+  try { ballVideo.pause(); } catch (e) { /* ignore */ }
+}
+
+/* ボール確認用videoを目標時刻へ。seekedが来なくても必ず戻る
+ * （「用意しています…」で固まらないための上限つき）。 */
+function seekBallVideo(t) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      ballVideo.removeEventListener('seeked', finish);
+      resolve();
+    };
+    ballVideo.addEventListener('seeked', finish);
+    try {
+      ballVideo.pause();
+      ballVideo.currentTime = t;
+    } catch (e) { finish(); return; }
+    setTimeout(finish, 900);
+  });
+}
+
+function updateBallMarker() {
+  const marker = $('ball-marker');
+  if (!ballPos) { marker.classList.add('hidden'); return; }
+  marker.classList.remove('hidden');
+  marker.style.left = (ballPos.x * 100) + '%';
+  marker.style.top = (ballPos.y * 100) + '%';
+  // 直径はステージ幅に対する割合（r は幅比）。小さすぎる場合は下限を置く
+  marker.style.width = `max(30px, ${Math.max(0.02, ballPos.r || 0.03) * 200}%)`;
+}
+
+/* 自動検出用の1枚取得（短時間だけ試す）。
+ * 黒ければ null を返してタップ指定へ回す。再試行で待たせない。 */
+async function grabBallDetectImage() {
+  const vw = ballVideo.videoWidth, vh = ballVideo.videoHeight;
+  if (!vw || !vh) return null;
+  const scale = Math.min(1, 960 / vw);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(vw * scale);
+  canvas.height = Math.round(vh * scale);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(ballVideo, 0, 0, canvas.width, canvas.height);
+  if (isBlackFrame(canvas)) return null;
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
+}
+
 async function prepareBallPanel() {
   if (!videoLoaded || running) return;
   $('ball-panel').classList.remove('hidden');
+  $('ball-skip').className = 'sub';
+  $('ball-confirm').className = 'act';
+  $('ball-confirm').disabled = false;
+  $('ball-status').textContent = '画面のボールをタップしてください。';
+  syncBallVideo();
+  updateBallMarker();
   const frac = parseInt($('ball-frame').value, 10) / 100;
   await showBallFrame(frac, true);
   $('ball-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -263,75 +335,47 @@ async function prepareBallPanel() {
 let ballFrameToken = 0;
 async function showBallFrame(frac, autoDetect) {
   const token = ++ballFrameToken;
-  const t = Math.max(0, Math.min(video.duration - 0.001, video.duration * frac));
-  $('ball-status').textContent = '表示フレームを用意しています…';
-  $('ball-confirm').disabled = true;
-  const img = await captureFrame(video, t);
-  if (token !== ballFrameToken) return; // スライダー操作で古くなった結果は捨てる
-  ballFrameImg = img;
-  if (img.isBlackFrame) {
-    // iPhone Safari + HEVC等でフレームが取れない場合の案内。
-    // ボール位置なしでも解析できることを前面に出す。
-    ballPos = null;
-    const canvas = $('ball-canvas');
-    canvas.width = img.width; canvas.height = img.height;
-    drawBallCanvas();
-    $('ball-status').textContent = 'この動画では表示フレームを取得できませんでした（真っ黒になります）。'
-      + '「ボール位置なしで解析する」を押せば、軸足位置以外の指標で解析できます。'
-      + '表示フレームのスライダーを動かすと取れる場合もあります。';
-    $('ball-skip').className = 'act';
-    $('ball-confirm').className = 'sub';
-    $('ball-confirm').disabled = false;
-    return;
-  }
-  $('ball-skip').className = 'sub';
-  $('ball-confirm').className = 'act';
-  $('ball-confirm').disabled = false;
-  const canvas = $('ball-canvas');
-  canvas.width = ballFrameImg.width;
-  canvas.height = ballFrameImg.height;
-  if (autoDetect && (!ballPos || ballPos.source !== 'tap')) {
-    const ctx = ballFrameImg.getContext('2d');
-    const img = ctx.getImageData(0, 0, ballFrameImg.width, ballFrameImg.height);
-    const found = detectBall(img);
-    if (found && found.confidence >= BALL_CONF_OK) {
-      ballPos = { ...found, source: 'auto' };
-      $('ball-status').textContent = 'ボールを自動で見つけました。位置が合っていれば「この位置で解析する」を押してください。違う場合はボールをタップしてください。';
-    } else if (found) {
-      ballPos = { ...found, source: 'auto-low' };
-      $('ball-status').textContent = 'ボールの候補が曖昧です。丸の位置が合っていればそのまま解析へ、違う場合はボールをタップしてください。';
-    } else {
-      ballPos = null;
-      $('ball-status').textContent = 'ボールを見つけられませんでした。画面のボールをタップしてください。';
+  syncBallVideo();
+  const dur = (isFinite(ballVideo.duration) && ballVideo.duration > 0)
+    ? ballVideo.duration : video.duration;
+  if (!dur || !isFinite(dur)) return;
+  const t = Math.max(0, Math.min(dur - 0.001, dur * frac));
+  await seekBallVideo(t);
+  if (token !== ballFrameToken) return;
+  // フレーム提示を少しだけ待つ（来なくても表示は続ける）
+  await waitPresentedFrame(ballVideo, 350);
+  if (token !== ballFrameToken) return;
+  updateBallMarker();
+  if (!autoDetect || (ballPos && ballPos.source === 'tap')) return;
+  // 自動検出は上限つきで試す。取れなければタップ案内のままにする
+  const img = await Promise.race([
+    grabBallDetectImage(),
+    new Promise((r) => setTimeout(() => r(null), 1200)),
+  ]);
+  if (token !== ballFrameToken || (ballPos && ballPos.source === 'tap')) return;
+  const found = img ? detectBall(img) : null;
+  if (found && found.confidence >= BALL_CONF_OK) {
+    ballPos = { ...found, source: 'auto' };
+    $('ball-status').textContent = 'ボールを自動で見つけました。位置が合っていれば「この位置で解析する」を押してください。違う場合はボールをタップしてください。';
+  } else if (found) {
+    ballPos = { ...found, source: 'auto-low' };
+    $('ball-status').textContent = 'ボールの候補が曖昧です。丸の位置が合っていればそのまま解析へ、違う場合はボールをタップしてください。';
+  } else {
+    if (!ballPos) {
+      $('ball-status').textContent = '画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
     }
   }
-  drawBallCanvas();
+  updateBallMarker();
 }
 
-function drawBallCanvas() {
-  if (!ballFrameImg) return;
-  const canvas = $('ball-canvas');
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(ballFrameImg, 0, 0);
-  if (ballPos) {
-    const x = ballPos.x * canvas.width, y = ballPos.y * canvas.height;
-    const r = Math.max(14, (ballPos.r || 0.03) * canvas.width);
-    ctx.strokeStyle = '#F5C400';
-    ctx.lineWidth = Math.max(3, canvas.width / 320);
-    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = '#F5C400';
-    ctx.beginPath(); ctx.arc(x, y, Math.max(3, canvas.width / 320), 0, Math.PI * 2); ctx.fill();
-  }
-}
-
-$('ball-canvas').addEventListener('click', (e) => {
-  const canvas = $('ball-canvas');
-  const rect = canvas.getBoundingClientRect();
-  const x = (e.clientX - rect.left) / rect.width;
-  const y = (e.clientY - rect.top) / rect.height;
+$('ball-overlay').addEventListener('click', (e) => {
+  const rect = $('ball-overlay').getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
   ballPos = { x, y, r: ballPos ? ballPos.r : 0.03, source: 'tap' };
   $('ball-status').textContent = 'ボール位置を指定しました。「この位置で解析する」を押してください。';
-  drawBallCanvas();
+  updateBallMarker();
 });
 $('ball-frame').addEventListener('input', () => {
   showBallFrame(parseInt($('ball-frame').value, 10) / 100, false);
@@ -341,11 +385,13 @@ $('ball-confirm').addEventListener('click', () => {
     $('ball-status').textContent = 'まずボールをタップするか、「ボール位置なしで解析する」を選んでください。';
     return;
   }
+  pauseBallVideo();
   $('ball-panel').classList.add('hidden');
   runAnalysis();
 });
 $('ball-skip').addEventListener('click', () => {
   ballPos = null;
+  pauseBallVideo();
   $('ball-panel').classList.add('hidden');
   runAnalysis();
 });
@@ -438,6 +484,9 @@ $('clear-file').addEventListener('click', (e) => {
   clearGeneratedVideos();
   if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
   video.removeAttribute('src');
+  try { $('ball-video').pause(); } catch (e) { /* ignore */ }
+  $('ball-video').removeAttribute('src');
+  delete $('ball-video').dataset.src;
   $('selected-file').classList.add('hidden');
   $('ball-panel').classList.add('hidden');
   $('result-card').classList.add('hidden');
@@ -703,6 +752,10 @@ async function runAnalysis() {
     await yieldPaint();
     const { frames, width, height, detected } = await processVideo(video, landmarker, {
       stepSec: APP.sampleStepSec,
+      // キックは短い映像で、インパクト時刻と速度の再現性が重要。
+      // 順方向再生サンプリングは実行ごとに拾うフレームが変わって
+      // 数値が大きくぶれるため、シーク方式に統一する（iOSと同経路）。
+      sequential: mode !== 'kick',
       onProgress: setProgress,
       isCancelled: () => cancelled,
     });
@@ -803,7 +856,7 @@ async function runAnalysis() {
       // 名目時刻ではなく、実際に推定したフレームの時刻で画像を取る
       // （でないと人物と骨格がずれる。2026-12-12 ユーザー指摘）
       const img = await captureFrame(video, fr.tActual ?? fr.t);
-      return { img, lmFull: fullLandmarks(fr, width, height) };
+      return { img, lmFull: fullLandmarks(fr, width, height), ball: mode === 'kick' ? ballPos : null };
     });
 
     lastExport = {

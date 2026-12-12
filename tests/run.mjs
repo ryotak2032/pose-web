@@ -3,7 +3,7 @@
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
-import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents } from '../js/analysis.js';
+import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact } from '../js/analysis.js';
 import { detectBall } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
@@ -880,6 +880,45 @@ console.log('[effective sample fps / leg swap / speed sanity]');
   ok(Math.abs(fixed.l_ank.x - .33) < .001, 'leg swap corrected');
   const normal = { ...prev, l_ank:{x:.36,y:.9}, r_ank:{x:.64,y:.9} };
   ok(correctLegSwap(prev, normal) === normal, 'normal frame untouched');
+}
+
+/* ============ v0.2.6: インパクト精密化と時刻ジッタ耐性 ============ */
+console.log('[kick] impact refinement / iOS timing jitter');
+{
+  // ボール最接近フレームを選ぶ（速度ピークより後でも）
+  const rows = [];
+  for (let i = 0; i < 90; i++) {
+    rows.push({
+      right_toe_full_x: 300 + i * 8, right_toe_full_y: 850,
+      leg_full_px: 400, time_actual_s: i / 30,
+    });
+  }
+  // ボールは x=300+54*8=732。ピーク候補52でも最接近54を選ぶ
+  const imp = refineImpact(rows, 'right', 52, 40, 30, { x: 0.732, y: 0.85 }, 1000, 1000, null);
+  ok(imp === 54, 'impact refined to closest approach to ball', String(imp));
+  // ボールが遠すぎる（誤検出）場合は減速フォールバック
+  const speeds = new Array(90).fill(1); speeds[52] = 10; speeds[53] = 9; speeds[54] = 5;
+  const imp2 = refineImpact(rows, 'right', 52, 40, 30, { x: 0.05, y: 0.1 }, 1000, 1000, speeds);
+  ok(imp2 === 53, 'impact refined by deceleration when ball implausible', String(imp2));
+
+  // iOSシークの「重複→跳び」ジッタでも速度が跳ね上がらない
+  const base = analyzeKick(buildRows(kickFrames(), 1), 30, 30,
+    { direction: 1, angle: 'side', heightCm: 170, videoW: 1000, videoH: 1000 });
+  const jittered = kickFrames();
+  jittered.forEach((fr, i) => {
+    // 提示時刻が名目から最大1サンプル遅れるパターン
+    fr.tActual = Math.max(0, (i - (i % 3 === 2 ? 1 : 0))) / 30;
+  });
+  const jit = analyzeKick(buildRows(jittered, 1), 30, 30,
+    { direction: 1, angle: 'side', heightCm: 170, videoW: 1000, videoH: 1000 });
+  ok(jit.trials.length >= 1, 'kick detected under timing jitter', 'trials=' + jit.trials.length);
+  if (base.trials.length && jit.trials.length) {
+    const ratio = jit.trials[0].footSpeedPeak / base.trials[0].footSpeedPeak;
+    ok(ratio < 1.35, 'foot speed not inflated by timing jitter', 'ratio=' + ratio.toFixed(2));
+    ok(Math.abs(jit.trials[0].impact - base.trials[0].impact) <= 3,
+      'impact stable under timing jitter',
+      `${base.trials[0].impact} -> ${jit.trials[0].impact}`);
+  }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

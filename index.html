@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex">
 <title>Sprint &amp; Kick Form Analyzer｜スプリントとキックのフォーム分析</title>
-<link rel="stylesheet" href="css/style.css?v=0.2.5">
+<link rel="stylesheet" href="css/style.css?v=0.2.6">
 </head>
 <body>
 
@@ -78,7 +78,13 @@
     <div id="ball-panel" class="ball-panel hidden">
       <h3 class="dl-title">ボール位置の確認</h3>
       <p id="ball-status" class="dl-note" aria-live="polite"></p>
-      <canvas id="ball-canvas" width="960" height="540" role="img" aria-label="ボール位置を指定する画面。ボールをタップしてください"></canvas>
+      <!-- canvasへ描くとiPhone Safari+HEVCで真っ黒になるため、video要素そのものを表示する -->
+      <div id="ball-stage" class="ball-stage">
+        <video id="ball-video" muted playsinline preload="auto" disablepictureinpicture></video>
+        <div id="ball-overlay" role="img" aria-label="ボール位置を指定する画面。ボールをタップしてください">
+          <div id="ball-marker" class="hidden"></div>
+        </div>
+      </div>
       <div class="kick-setting-row">
         <label class="kick-setting-label" for="ball-frame">表示フレーム</label>
         <input type="range" id="ball-frame" min="0" max="100" value="25" aria-label="表示フレーム">
@@ -198,6 +204,6 @@
   </section>
 </main>
 <video id="src" muted playsinline></video>
-<script type="module" src="js/app.js?v=0.2.5"></script>
+<script type="module" src="js/app.js?v=0.2.6"></script>
 </body>
 </html>

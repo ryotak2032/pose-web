@@ -195,7 +195,8 @@ export function directionFromSegments(rows, segments) {
 export function buildRows(frames, direction) {
   const rows = [];
   frames.forEach((fr, i) => {
-    const row = { frame: i, time_s: Math.round(fr.t * 1000) / 1000 };
+    const row = { frame: i, time_s: Math.round(fr.t * 1000) / 1000,
+      time_actual_s: Math.round((typeof fr.tActual === 'number' ? fr.tActual : fr.t) * 1000) / 1000 };
     if (fr.lm) {
       const P = {};
       for (const k of LM_NAMES) {
