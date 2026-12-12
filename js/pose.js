@@ -112,7 +112,12 @@ export function loadVideoFile(video, file) {
 
 /* 動画全体をサンプリングしてランドマーク列を返す。
  * 戻り値: { frames, width, height, duration, detected }
- * frames[i] = { t, lm: {name:{x,y,vis}} | null, crop:{x0,y0,box} }
+ * frames[i] = { t, tActual, lm: {name:{x,y,vis}} | null, crop:{x0,y0,box} }
+ * t は等間隔サンプルの名目時刻（指標計算用）、tActual は実際に
+ * 推定したフレームの動画時刻。順方向再生サンプリングでは提示フレームが
+ * 名目時刻より遅れることがあり、静止画を名目時刻で取り直すと
+ * 人物と骨格がずれる（2026-12-12 ユーザー指摘）ため、画像を出す側は
+ * 必ず tActual を使う。
  *
  * 人物の捕捉: まず画面全体を覆う探索クロップで見つけ、検出できたら
  * 腰中心を追うクロップに切り替える。連続して見失ったら再探索する
@@ -135,8 +140,10 @@ export async function processVideo(video, landmarker, opts) {
   let lastYield = 0;
 
   // 現在の動画フレームを1サンプル分処理する
-  const processSample = (i) => {
+  const processSample = (i, actualTime) => {
     const t = Math.min(duration - 0.001, i * stepSec);
+    const tActual = (typeof actualTime === 'number' && isFinite(actualTime))
+      ? Math.max(0, Math.min(duration - 0.001, actualTime)) : t;
     const crop = tracker.next();
     ctx.drawImage(video, crop.x0, crop.y0, crop.box, crop.box, 0, 0, 512, 512);
     let lm = null;
@@ -154,7 +161,7 @@ export async function processVideo(video, landmarker, opts) {
       lm = null; // 1フレームの失敗は未検出として続行する
     }
     tracker.update(lm);
-    frames.push({ t, lm, crop });
+    frames.push({ t, tActual, lm, crop });
   };
   const report = async (i) => {
     if (!onProgress) return;
@@ -201,17 +208,20 @@ export async function processVideo(video, landmarker, opts) {
           const mediaTime = meta && typeof meta.mediaTime === 'number'
             ? meta.mediaTime : video.currentTime;
           // サンプル時刻に最も近い提示フレームで処理する
+          // （名目時刻を過ぎてから拾うと常に遅い側に寄るため半ステップ手前から拾う）
           let processed = false;
-          while (nextIdx < total && mediaTime >= nextIdx * stepSec) {
+          while (nextIdx < total && mediaTime >= nextIdx * stepSec - stepSec / 2) {
             if (!processed) {
               try { video.pause(); } catch (e) { /* ignore */ }
-              processSample(nextIdx);
+              processSample(nextIdx, mediaTime);
               processed = true;
             } else {
               // 再生が飛んで複数サンプルを跨いだ場合は直前の結果で埋める
+              // （骨格の実時刻も直前と同じにして、画像と骨格を一致させる）
               const prev = frames[frames.length - 1];
               frames.push({
                 t: Math.min(duration - 0.001, nextIdx * stepSec),
+                tActual: prev ? prev.tActual : Math.min(duration - 0.001, nextIdx * stepSec),
                 lm: prev ? prev.lm : null,
                 crop: prev ? prev.crop : tracker.next(),
               });
@@ -241,7 +251,7 @@ export async function processVideo(video, landmarker, opts) {
   for (let i = nextIdx; i < total; i++) {
     if (isCancelled && isCancelled()) throw new Error('CANCELLED');
     await seekTo(video, Math.min(duration - 0.001, i * stepSec));
-    processSample(i);
+    processSample(i, video.currentTime);
     await report(i);
   }
   tsCursor += Math.round(total * stepSec * 1000) + 1000;
@@ -310,9 +320,33 @@ export async function qualityCheck(video, landmarker) {
   return { detectRate, heightRatio, warnings: assessQuality({ detectRate, heightRatio }) };
 }
 
-/* 指定時刻のフレーム画像をキャンバスに描いて返す（キーフレーム用） */
+/* シーク先のフレームが実際に提示されるまで待つ。
+ * Safari等では seeked の直後に描くと前のフレームが残ることがあり、
+ * 人物と骨格がずれる原因になる。rVFC が来なければ短い待ちで諦める。 */
+function waitPresentedFrame(video, timeoutMs = 400) {
+  return new Promise((resolve) => {
+    if (typeof video.requestVideoFrameCallback !== 'function') {
+      setTimeout(resolve, 50);
+      return;
+    }
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    video.requestVideoFrameCallback(finish);
+    setTimeout(finish, timeoutMs);
+  });
+}
+
+/* 指定時刻のフレーム画像をキャンバスに描いて返す（キーフレーム用）。
+ * 骨格と合わせるため、呼び出し側は frames[i].tActual を渡すこと。 */
 export async function captureFrame(video, tSec) {
-  await seekTo(video, Math.max(0, Math.min(video.duration - 0.001, tSec)));
+  const target = Math.max(0, Math.min(video.duration - 0.001, tSec));
+  await seekTo(video, target);
+  await waitPresentedFrame(video);
+  if (Math.abs(video.currentTime - target) > 0.06) {
+    // シークが着地していない場合はもう一度だけ試す
+    await seekTo(video, target);
+    await waitPresentedFrame(video);
+  }
   const canvas = document.createElement('canvas');
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;

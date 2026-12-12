@@ -385,6 +385,50 @@ function sprintEvDev(rows, i, label) {
   return dev(fnum(rows[i], side + '_elbow_angle_deg'), ...SPRINT.ranges.elbow);
 }
 
+/* 代表場面の選別（2026-12-12 ユーザー決定: 14件→代表6件）。
+ * 枠は 接地（左）/接地（右）/腿上げピーク（左）/腿上げピーク（右）/
+ * 離地（左右のうち逸脱が大きい方）/腕振り出し（同）の6つで、
+ * 各枠は判定指標の目安からの逸脱が最も大きい場面（直すべき例）を選ぶ。
+ * 枠が埋まらない場合は、残りから逸脱の大きい順に補う。
+ * groups: Map<label, index[]>、devFn(index, label) -> 逸脱量。
+ * 戻り値: 選ばれたフレーム番号の配列（時刻順）。 */
+export function selectRepresentativeEvents(groups, devFn, maxScenes = 6) {
+  const worstOf = (labels) => {
+    let best = null;
+    for (const lb of labels) {
+      for (const i of groups.get(lb) || []) {
+        const d = devFn(i, lb);
+        if (!best || d > best.dev) best = { index: i, label: lb, dev: d };
+      }
+    }
+    return best;
+  };
+  const slots = [
+    ['接地（左）'], ['接地（右）'],
+    ['腿上げピーク（左）'], ['腿上げピーク（右）'],
+    ['離地（左）', '離地（右）'],
+    ['腕振り出し（左）', '腕振り出し（右）'],
+  ];
+  const keep = new Set();
+  for (const labels of slots) {
+    if (keep.size >= maxScenes) break;
+    const w = worstOf(labels);
+    if (w) keep.add(w.index);
+  }
+  if (keep.size < maxScenes) {
+    const rest = [];
+    for (const [lb, idxs] of groups) {
+      for (const i of idxs) if (!keep.has(i)) rest.push({ index: i, dev: devFn(i, lb) });
+    }
+    rest.sort((a, b) => b.dev - a.dev);
+    for (const r of rest) {
+      if (keep.size >= maxScenes) break;
+      keep.add(r.index);
+    }
+  }
+  return [...keep].sort((a, b) => a - b);
+}
+
 function sprintHighlight(label) {
   const s = label.includes('（左）') ? 'l' : 'r';
   const J = { hip: s + '_hip', knee: s + '_knee', ank: s + '_ank', sh: s + '_sh', el: s + '_el', wr: s + '_wr' };
@@ -500,21 +544,15 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
     };
   }
 
-  // 代表イベント: 種類×左右ごとに良い例1つと悪い例1つ
+  // 代表イベント: 6件だけ（接地左右・腿上げ左右・離地・腕振り出し。
+  // 各枠は目安からの逸脱が最も大きい場面。2026-12-12 ユーザー決定）
   const groups = new Map();
   for (const [i, lb] of raw) {
     if (!groups.has(lb)) groups.set(lb, []);
     groups.get(lb).push(i);
   }
-  const keep = new Set();
-  for (const [lb, idxs] of groups) {
-    if (idxs.length <= 2) idxs.forEach((i) => keep.add(i));
-    else {
-      const scored = idxs.slice().sort((a, b) => sprintEvDev(rows, a, lb) - sprintEvDev(rows, b, lb));
-      keep.add(scored[0]); keep.add(scored[scored.length - 1]);
-    }
-  }
-  const events = [...keep].sort((a, b) => a - b).map((i) => {
+  const keep = selectRepresentativeEvents(groups, (i, lb) => sprintEvDev(rows, i, lb));
+  const events = keep.map((i) => {
     const lb = raw.get(i);
     const hl = sprintHighlight(lb);
     const { lines, tones } = sprintEvLines(rows, i, lb);

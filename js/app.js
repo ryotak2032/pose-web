@@ -350,7 +350,7 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
-/* 解析結果PDF（端末内生成。場面カードの画像もそのまま使う） */
+/* 解析結果PDF（端末内生成。場面カードの画像を等倍で使う） */
 $('pdf-btn').addEventListener('click', async () => {
   if (!lastExport || !lastExport.result) return;
   const btn = $('pdf-btn');
@@ -362,6 +362,9 @@ $('pdf-btn').addEventListener('click', async () => {
     const now = new Date();
     const dateText = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 `
       + `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    // PDFの場面画像は場面カードと同じ画角を、切り取らず等倍で貼る
+    // （2026-12-12 ユーザー指摘「PDFの画像が拡大しすぎてる。等倍でいい」。
+    // pdf.js 側で cover 切り取りをやめ、縦横比のまま描く）
     const eventImages = [...document.querySelectorAll('#events .ev canvas')];
     const pages = drawReportPages({
       mode: lastExport.mode, result: lastExport.result, eventImages, dateText,
@@ -700,6 +703,13 @@ async function runAnalysis() {
       segments = result.segments;
     }
 
+    // 場面の時刻は、実際に推定したフレームの時刻に合わせる
+    // （カード・PDF・イベント動画で人物と骨格を一致させるため）
+    for (const ev of result.events || []) {
+      const fr = frames[ev.index];
+      if (fr && typeof fr.tActual === 'number') ev.timeS = fr.tActual;
+    }
+
     // 結果描画
     renderSummary($('summary'), result, mode);
     $('cue').textContent = result.cue;
@@ -714,7 +724,9 @@ async function runAnalysis() {
     await renderEvents($('events'), result.events, result.metricFn, async (index) => {
       const fr = frames[index];
       if (!fr || !fr.lm) return null;
-      const img = await captureFrame(video, fr.t);
+      // 名目時刻ではなく、実際に推定したフレームの時刻で画像を取る
+      // （でないと人物と骨格がずれる。2026-12-12 ユーザー指摘）
+      const img = await captureFrame(video, fr.tActual ?? fr.t);
       return { img, lmFull: fullLandmarks(fr, width, height) };
     });
 
@@ -725,6 +737,9 @@ async function runAnalysis() {
       }),
       result,
       mode,
+      frames,
+      width,
+      height,
     };
     refreshDownloadUi();
 

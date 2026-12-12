@@ -3,11 +3,11 @@
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
-import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart } from '../js/analysis.js';
+import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents } from '../js/analysis.js';
 import { detectBall } from '../js/ball.js';
 import { parseMp4Fps, snapFps } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
-import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt } from '../js/video_export.js';
+import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt, prepareExportData } from '../js/video_export.js';
 import { fitRect, eventTableRows } from '../js/render.js';
 import { pdfFilename } from '../js/pdf.js';
 import { assessQuality } from '../js/pose.js';
@@ -115,6 +115,43 @@ function gaitFrames(n = 180, mirror = false) {
   ok(kneeAtContact[3] === 150 && kneeAtContact[4] === 170, 'knee contact range only at contact');
   const shinAtThigh = res.metricFn(7, '腿上げピーク（左）').find((r) => r[0] === '脛');
   ok(shinAtThigh[3] === -10 && shinAtThigh[4] === 10, 'shin range shown at thigh peak');
+  // 代表場面は6件まで（2026-12-12 ユーザー決定）
+  ok(res.events.length <= 6, 'sprint scenes capped at 6', String(res.events.length));
+}
+
+{
+  // 代表6件の選別: 接地左右・腿上げ左右・離地・腕振り出しの各枠で
+  // 逸脱最大を選ぶ
+  const groups = new Map([
+    ['接地（左）', [10, 40, 70]], ['接地（右）', [25, 55]],
+    ['腿上げピーク（左）', [15, 45]], ['腿上げピーク（右）', [30, 60]],
+    ['離地（左）', [20]], ['離地（右）', [50, 80]],
+    ['腕振り出し（左）', [18, 48]], ['腕振り出し（右）', [33]],
+  ]);
+  const devs = { 10: 5, 40: 30, 70: 1, 25: 2, 55: 12, 15: 3, 45: 20, 30: 8, 60: 4,
+    20: 6, 50: 25, 80: 0, 18: 9, 48: 1, 33: 15 };
+  const sel = selectRepresentativeEvents(groups, (i) => devs[i] || 0);
+  ok(sel.length === 6, 'selectRepresentativeEvents returns 6', sel.join(','));
+  ok(sel.join(',') === '30,33,40,45,50,55', 'slots pick worst deviation each', sel.join(','));
+  // 枠が欠けたら残りから補って6件にする
+  const sparse = new Map([['接地（左）', [1, 2, 3, 4, 5, 6, 7]]]);
+  const sel2 = selectRepresentativeEvents(sparse, (i) => i);
+  ok(sel2.length === 6 && sel2.includes(7), 'missing slots filled from rest', sel2.join(','));
+}
+
+{
+  // 動画書き出しの骨格は実時刻（tActual）で引く:
+  // 名目時刻より0.2秒遅れて推定されたフレームは、その実時刻で出る
+  const frames = gaitFrames(60);
+  frames.forEach((fr, i) => { fr.tActual = i / 30 + 0.2; });
+  const rows = buildRows(frames, 1);
+  const data = prepareExportData({
+    frames, rows, segments: [[0, 60]], width: 1000, height: 1000,
+    stepSec: 1 / 30, duration: 2.2,
+  });
+  const atActual = data.samplePts(30 / 30 + 0.2);
+  const hipX = (atActual.l_hip[0] + atActual.r_hip[0]) / 2;
+  ok(near(hipX, 0.30 + 0.001 * 30 - 0.005, 0.30 + 0.001 * 30 + 0.005), 'samplePts maps by tActual', String(hipX));
 }
 
 {

@@ -192,7 +192,30 @@ export function prepareExportData({ frames, rows, segments, width, height, stepS
   const cyS = movingAvg(interp(cyA), 15);
   const phS = movingAvg(interp(phA), 15);
 
-  const framePos = (t) => Math.max(0, Math.min(frames.length - 1, t / stepSec));
+  // 動画時刻→フレーム位置。骨格は実際に推定したフレームの時刻
+  // （tActual）で引く。名目時刻で引くと、順方向再生サンプリングの
+  // 遅れ分だけ骨格が人物からずれる（2026-12-12 ユーザー指摘）。
+  const actualTimes = frames.map((fr, i) => {
+    const v = (fr && typeof fr.tActual === 'number' && isFinite(fr.tActual))
+      ? fr.tActual : i * stepSec;
+    return v;
+  });
+  for (let i = 1; i < actualTimes.length; i++) {
+    if (actualTimes[i] < actualTimes[i - 1]) actualTimes[i] = actualTimes[i - 1];
+  }
+  const framePos = (t) => {
+    if (!actualTimes.length) return 0;
+    if (t <= actualTimes[0]) return 0;
+    const last = actualTimes.length - 1;
+    if (t >= actualTimes[last]) return last;
+    let lo = 0, hi = last;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (actualTimes[mid] <= t) lo = mid; else hi = mid;
+    }
+    const span = actualTimes[hi] - actualTimes[lo];
+    return span > 0 ? lo + (t - actualTimes[lo]) / span : lo;
+  };
   function samplePts(t) {
     const f = framePos(t);
     const i = Math.floor(f), frac = f - i;

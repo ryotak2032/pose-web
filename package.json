@@ -6,5 +6,5 @@
     "test": "node tests/run.mjs"
   },
   "type": "module",
-  "version": "0.2.3"
+  "version": "0.2.4"
 }

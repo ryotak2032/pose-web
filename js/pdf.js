@@ -269,7 +269,11 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
     events.forEach((ev, i) => {
       const img = eventImages[i];
       const rows = eventTableRows(ev, result.metricFn);
-      const imgH = img ? Math.round(CONTENT_W * 0.52) : 0;
+      // 画像は等倍（全画面の画角のまま、切り取り・拡大なし）。
+      // 高さは画像の縦横比から決める（2026-12-12 ユーザー指摘）。
+      const imgBoxW = CONTENT_W - 96;
+      const imgDrawH = img ? Math.round(imgBoxW * img.height / img.width) : 0;
+      const imgH = img ? imgDrawH + 40 : 0;
       const textH = 70 + ev.lines.length * 56 + 62 * (rows.length + 1);
       ensure(imgH + textH + 80);
       // カード面
@@ -281,14 +285,11 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
         { size: 40, weight: 600 });
       cy += 70;
       if (img) {
-        // 角丸クリップで画像を貼る
+        // 角丸クリップで画像を等倍のまま貼る（cover切り取りはしない）
         ctx().save();
-        rr(ctx(), MARGIN + 48, cy, CONTENT_W - 96, imgH - 40, 32);
+        rr(ctx(), MARGIN + 48, cy, imgBoxW, imgDrawH, 32);
         ctx().clip();
-        const scale = Math.max((CONTENT_W - 96) / img.width, (imgH - 40) / img.height);
-        const dw = img.width * scale, dh = img.height * scale;
-        ctx().drawImage(img, MARGIN + 48 + ((CONTENT_W - 96) - dw) / 2,
-          cy + ((imgH - 40) - dh) / 2, dw, dh);
+        ctx().drawImage(img, MARGIN + 48, cy, imgBoxW, imgDrawH);
         ctx().restore();
         cy += imgH;
       }
