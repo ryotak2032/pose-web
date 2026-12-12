@@ -18,11 +18,18 @@
  * ===================================================================== */
 
 export const APP = {
-  version: '0.2.1',
+  version: '0.2.3',
   // 動画のサンプリング間隔（秒）。1/30 = 30fps相当でフレームを取り込む
   sampleStepSec: 1 / 30,
   // 判定の許容誤差（°）。目安からこの範囲内なら「目安内」として扱う
   judgeToleranceDeg: 5,
+  // 品質確認（本解析の前に最初の数秒で検出率と人物の大きさを見る）
+  quality: {
+    sampleSec: 5,        // 最初の何秒を見るか
+    sampleFrames: 15,    // その中で何フレーム見るか
+    minDetectRate: 0.4,  // 検出率がこれ未満なら警告
+    minHeightRatio: 0.2, // 人物の高さが画面高のこれ未満なら警告（目安は半分以上）
+  },
   // 動作区間（分析範囲）の判定。立っている部分・減速・歩き戻しを除き、
   // 動いている部分だけを分析する。速度は脚長/秒に正規化した腰の移動速度。
   motion: {
@@ -50,7 +57,7 @@ export const APP = {
 
 /* 骨格の描画色（既存ツールと統一） */
 export const COLORS = {
-  torso: '#1F2A44', // 紺
+  torso: '#FFFFFF', // 白（黒縁取りと組み合わせ、暗い服・背景でも読める）
   left: '#2E9E57',  // 左: 緑
   right: '#E67E22', // 右: オレンジ
   joint: '#D93A2B', // 関節: 赤
@@ -149,6 +156,7 @@ export const SPRINT = {
       id: 'sprint_shin_back', label: '脛が寝る',
       drill: 'Aマーチ/Aスキップ（脛を立てて真下に置く）',
       point: '膝の下に足を落とす',
+      pointDesc: '脛が寝たまま接地すると、ブレーキがかかって前に進む力が逃げます。膝の真下に足を落とすつもりで、脛を立てて置いてください。',
       guide: '脛を立てて、反対の腕を前へ',
       checkMetric: 'shin', checkCriterion: '脛角度が10°以上改善',
       checkText: '脛角度（腿上げピーク時）が10°以上改善しているか',
@@ -156,7 +164,8 @@ export const SPRINT = {
     {
       id: 'sprint_thigh_low', label: '腿上げ不足',
       drill: 'Aスキップ＋流し接続（上げた形を速さに繋ぐ）',
-      point: '膝でボールを蹴り上げる',
+      point: '膝を前に引き上げる',
+      pointDesc: '腿が上がらないと歩幅が伸びず、ちょこちょこ走りになります。膝を前に引き上げて、大きな一歩を作ってください。',
       guide: '膝を前へ引き上げる',
       checkMetric: 'thigh', checkCriterion: '腿上げ60°以上',
       checkText: '腿上げピーク中央値が60°以上か',
@@ -164,7 +173,8 @@ export const SPRINT = {
     {
       id: 'sprint_elbow_straight', label: '肘が伸びる',
       drill: '腕振りドリル（肘90°固定で前後）',
-      point: '太鼓を叩く',
+      point: '肘で後ろの壁を叩く',
+      pointDesc: '腕を伸ばしたまま振ると振りが遅れます。肘を曲げたまま、肘で後ろの壁を叩くように前後に振ってください。',
       guide: '肘を90°に保つ',
       checkMetric: 'elbow', checkCriterion: '肘中央値120°以下',
       checkText: '肘角度中央値が120°以下か',
@@ -173,6 +183,7 @@ export const SPRINT = {
       id: 'sprint_lr_asymmetry', label: '接地の左右差',
       drill: '左右対称の流し（リズムを揃える）',
       point: '左右同じリズムで刻む',
+      pointDesc: '左右の接地間隔がずれると、片側に負担が寄って推進力も落ちます。左右とも同じテンポで地面を刻むつもりで走ってください。',
       guide: '左右のリズムを揃える',
       checkMetric: 'lrRatio', checkCriterion: '左右比0.95–1.05',
       checkText: '接地間隔の左右比が0.95–1.05に入っているか',
@@ -182,6 +193,7 @@ export const SPRINT = {
       id: 'sprint_arm_leg_sync', label: '腕と脚の連動がずれている',
       drill: '腕振りドリル＋Aスキップ接続',
       point: '腕と反対の脚を一緒に前へ',
+      pointDesc: '腕と脚のタイミングがずれると、体の回転がばらけて力が逃げます。腿を上げるのと同時に、反対側の腕を前に振ってください。',
       guide: '反対の腕を腿上げと同時に前へ振る',
       checkMetric: 'syncLag', checkCriterion: '連動のずれ50ms以内（暫定）',
       checkText: '連動のずれ（腕と反対脚のピーク差）が50ms以内か（暫定目安）',
@@ -189,7 +201,8 @@ export const SPRINT = {
     {
       id: 'sprint_knee_stiff', label: '接地で膝が硬い',
       drill: '流しで真下接地の反復',
-      point: '地面を引っかく',
+      point: '真下に置いて、すぐ離す',
+      pointDesc: '膝が伸び切ったまま接地すると衝撃が大きく、次の一歩が遅れます。体の真下に軽く曲げた膝で置き、すぐ地面を離れてください。',
       guide: '膝を軽く曲げて、真下に置く',
       checkMetric: 'kneeContact', checkCriterion: '接地時膝150–170°',
       checkText: '接地時膝角度が150–170°に入っているか',
@@ -200,6 +213,7 @@ export const SPRINT = {
     id: 'sprint_maintain', label: '大きな逸脱なし',
     drill: '今の流しを継続',
     point: '今の形を速さでも再現する',
+    pointDesc: '大きな崩れはありません。ゆっくりの流しでできている形を、速さを上げても崩さないことを意識してください。',
     guide: '脛を立てて、反対の腕を前へ',
     checkMetric: 'shin', checkCriterion: '目安内を維持',
     checkText: '主要な数値が目安内を維持できているか',
@@ -289,6 +303,7 @@ export const KICK = {
       id: 'kick_last_step_slow', label: '最後の一歩が遅い',
       drill: '最後の一歩を速く踏み込む反復',
       point: '最後の一歩で加速する',
+      pointDesc: 'キックの勢いは助走の長さではなく、最後の一歩の速さで決まります。軸足を踏み込む一歩だけ、速く大きく入ってください。',
       guide: '長い助走ではなく、最後の一歩を速く踏み込む',
       dont: '長い助走で勢いをつけようとする',
       checkMetric: 'lastStepSpeed', checkCriterion: '最後の一歩の速さが前回より上がる',
@@ -298,6 +313,7 @@ export const KICK = {
       id: 'kick_support_shin_forward', label: '軸足のすねが前に倒れている（ブレーキが効いていない）',
       drill: '軸足を大きく前に出して膝を伸ばして接地し、重心を後ろに残す反復',
       point: 'すねを後ろに倒してブレーキをかける',
+      pointDesc: '軸足のすねが前に倒れると、助走の勢いが前に流れて蹴り足に伝わりません。軸足を前に出して接地し、すねを後ろに倒して身体を後ろに残してください。',
       guide: '軸足を前に出して接地し、身体を後ろに残す',
       dont: '軸足を抜く／蹴った後に体ごと前に進む',
       checkMetric: 'supportShin', checkCriterion: '軸足のすね角度が前回より後ろ倒れになる',
@@ -306,7 +322,8 @@ export const KICK = {
     {
       id: 'kick_support_position', label: '軸足がボールから離れる／後ろに置いてしまう',
       drill: '軸足位置にマーカーを置く反復',
-      point: 'ボールの横に杭を打つ',
+      point: '軸足はボールの真横に置く',
+      pointDesc: '軸足が後ろや横に離れると、ボールへの当たりが安定せず力も逃げます。毎回ボールの真横に、杭を打つように軸足を置いてください。',
       guide: '軸足をボールの真横に置く',
       dont: '軸足を後ろに置く／横に離してスペースを作る',
       checkMetric: 'supportAP', checkCriterion: '軸足の前後位置がボールの横に近づく',
@@ -315,7 +332,8 @@ export const KICK = {
     {
       id: 'kick_impact_soft', label: 'インパクトで膝・足首が曲がる（蹴り足が「軽い」）',
       drill: '壁当てで膝・足首固定の反復',
-      point: '足を棒にする',
+      point: '膝と足首を固めて当てる',
+      pointDesc: '当たる瞬間に膝や足首が曲がると、蹴り足が軽くなってボールに力が伝わりません。膝と足首を固めたまま、足全体でボールを捉えてください。',
       guide: '膝と足首を固めて当てる',
       dont: '膝下の振りを速くする',
       checkMetric: 'impactKnee', checkCriterion: 'インパクト時膝・足首角度が前回より伸びる',
@@ -324,7 +342,8 @@ export const KICK = {
     {
       id: 'kick_chain_broken', label: '力の伝わり方が途切れている（末端が先に動く）',
       drill: '骨盤引き上げの練習（体を横に倒さず、脚を開かず、膝を曲げずに足裏を地面から大きく離す）',
-      point: '中心から順に止める',
+      point: '股関節から順に振る',
+      pointDesc: '膝下だけを速く振ると、体の大きな力を使えません。股関節→膝→足の順に、中心から先端へ加速を伝えてください。',
       guide: '股関節→膝→足の順に加速を伝える',
       dont: '膝下の振りを速くする／押し出す・擦り上げる',
       checkMetric: 'chainOrder', checkCriterion: '力の伝わる順序が股関節→膝→足になる',
@@ -335,6 +354,7 @@ export const KICK = {
     id: 'kick_maintain', label: '大きな崩れなし',
     drill: '今のキックを反復し、再現性を高める',
     point: '最後の一歩とブレーキを毎回同じに',
+    pointDesc: '大きな崩れはありません。最後の一歩の速さと軸足のブレーキを、毎回同じ形で再現できるようにしてください。',
     guide: '軸足をボールの真横に置き、すねを後ろに倒す',
     dont: 'フォロースルーを意識して作る',
     checkMetric: 'lastStepSpeed', checkCriterion: '主指標のばらつきが減る',
@@ -359,3 +379,18 @@ export function parseModeParam(search) {
 
 /* 撮影fpsの選択肢（スローモーション補正用） */
 export const CAPTURE_FPS_OPTIONS = [30, 60, 120, 240];
+
+/* 解析の進捗表示（全体%への割り当て）。
+ * 準備（動画・モデルの読み込み）は所要時間が読めないため 0–5% の帯に
+ * 収め、%は出さず不定形アニメーションで示す。骨格推定は動画全体の
+ * フレーム数に対する処理済み割合で 5–95%、集計・描画で 95–100%。 */
+export const PROGRESS_STAGES = {
+  prepare: { from: 0, to: 5 },
+  pose: { from: 5, to: 95 },
+  summarize: { from: 95, to: 100 },
+};
+export function analysisProgressPct(stage, frac) {
+  const s = PROGRESS_STAGES[stage] || PROGRESS_STAGES.pose;
+  const f = Math.max(0, Math.min(1, frac || 0));
+  return Math.round(s.from + (s.to - s.from) * f);
+}

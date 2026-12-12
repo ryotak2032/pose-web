@@ -15,6 +15,7 @@
 import { APP } from './config.js';
 import { fullLandmarks, interp, movingAvg, LM_NAMES, firstDetectedIndex } from './metrics.js';
 import { drawSkeletonFrame, drawEventPanel, eventTableRows, fitRect, FONT_STACK } from './render.js';
+import { yieldPaint } from './pose.js';
 
 export const UNSUPPORTED_MSG = 'このブラウザでは動画の生成に対応していません。Chrome/Safariの最新版でお試しください。';
 
@@ -46,7 +47,8 @@ export function isExportSupported() {
 export function makeFilename(kind, ext, date, modeLabel = 'スプリント') {
   const p = (n) => String(n).padStart(2, '0');
   const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}_${p(date.getHours())}${p(date.getMinutes())}`;
-  return `${modeLabel}_${kind === 'event' ? 'イベント' : '等速'}_${stamp}.${ext}`;
+  const kindLabel = kind === 'event' ? 'イベント' : kind === 'skeleton' ? '骨格' : '等速';
+  return `${modeLabel}_${kindLabel}_${stamp}.${ext}`;
 }
 
 /* ---------- タイムライン計画（純粋関数） ---------- */
@@ -150,8 +152,8 @@ export function buildPanelGroups(ev, modeLabel = 'スプリント') {
     ? '最後の一歩とブレーキを毎回同じに'
     : 'この形を速い走りでも再現する';
   const groups = [
-    { label: 'いい点', color: '#2E9E57', lines: good },
-    { label: '悪い点', color: '#D93A2B', lines: bad },
+    { label: 'いい点', color: '#146C2E', lines: good },
+    { label: '悪い点', color: '#B3261E', lines: bad },
     { label: '改善点', color: '#0B57D0', lines: cues.length ? cues : (bad.length ? [] : [maintainCue]) },
   ];
   return groups.filter((g) => g.lines.length);
@@ -247,6 +249,25 @@ function makeDrawAt(kind, ctx, video, data, result, timeline) {
   const VE = APP.videoExport;
   const W = VE.width, H = VE.height;
   const vw = video.videoWidth, vh = video.videoHeight;
+  if (kind === 'skeleton') {
+    // 骨格だけ動画: 暗い背景に骨格のみ（分析範囲・等速）。
+    // 胴体は暗背景で見えるよう白、左緑・右オレンジ・関節赤は維持。
+    return (step, vt, outT) => {
+      ctx.fillStyle = '#111111';
+      ctx.fillRect(0, 0, W, H);
+      const fr = fitRect(vw, vh, W, H);
+      const pts = data.samplePts(vt);
+      if (pts) {
+        const mapped = {};
+        for (const k of LM_NAMES) if (pts[k]) mapped[k] = [fr.x + pts[k][0] * fr.w, fr.y + pts[k][1] * fr.h];
+        drawSkeletonFrame(ctx, mapped, {
+          scale: H / 720, thin: false,
+          colors: { torso: '#FFFFFF', outline: '#000000' },
+        });
+      }
+      drawPillLabel(ctx, 20, 20, `${result.modeLabel || 'スプリント'} 骨格　${outT.toFixed(1)}秒`, true);
+    };
+  }
   if (kind === 'realtime') {
     return (step, vt, outT) => {
       ctx.fillStyle = '#F0F4F9';
@@ -428,7 +449,9 @@ async function encodeWithWebCodecs(canvas, video, timeline, drawAt, { onProgress
   const totalFrames = Math.max(1, Math.round(timeline.total * fps));
   const frameDurUs = Math.round(1e6 / fps);
   let lastSeekVt = null;
+  let lastYield = 0;
   try {
+    if (onProgress) { onProgress(0); await yieldPaint(); }
     for (let n = 0; n < totalFrames; n++) {
       if (isCancelled && isCancelled()) throw new Error('CANCELLED');
       if (encErr) throw encErr;
@@ -446,7 +469,15 @@ async function encodeWithWebCodecs(canvas, video, timeline, drawAt, { onProgress
         if (isCancelled && isCancelled()) throw new Error('CANCELLED');
         await sleepMs(10);
       }
-      if (onProgress && (n % 5 === 0 || n === totalFrames - 1)) onProgress((n + 1) / totalFrames);
+      if (onProgress) {
+        onProgress((n + 1) / totalFrames);
+        // 約100msごとに描画へ譲り、進捗が画面に反映されるようにする
+        const now = performance.now();
+        if (now - lastYield >= 100 || n === totalFrames - 1) {
+          lastYield = now;
+          await yieldPaint();
+        }
+      }
     }
     await encoder.flush();
     if (encErr) throw encErr;

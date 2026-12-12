@@ -293,82 +293,84 @@ function sprintEvLines(rows, i, label) {
   const oj = side === 'left' ? '右' : '左';
   const oside = side === 'left' ? 'right' : 'left';
   const m = (key) => medAt(rows, i, key);
-  const lines = [];
+  // tone: 'good'（緑）/ 'bad'（赤）/ 'neutral'（通常色）。ぱっと見で
+  // いい指摘か悪い指摘か分かるよう、生成時点で極性を付ける。
+  const lines = [], tones = [];
+  const push = (tone, text) => { lines.push(text); tones.push(tone); };
   if (label.startsWith('腿上げ')) {
     const th = m(side + '_thigh_lift_deg');
     if (th !== null) {
-      if (th < R.thigh[0] - TOL) lines.push(`${sj}腿上げ${fmt0(th)}、目安${R.thigh[0]}°に${Math.round(R.thigh[0] - th)}°不足。膝を前へ引き上げる`);
-      else if (th > R.thigh[1] + TOL) lines.push(`${sj}腿上げ${fmt0(th)}、上がりすぎ。真下に置く準備を`);
-      else lines.push(`${sj}腿上げ${fmt0(th)}、目安内。この高さを速い走りでも再現する`);
+      if (th < R.thigh[0] - TOL) push('bad', `${sj}腿上げ${fmt0(th)}、目安${R.thigh[0]}°に${Math.round(R.thigh[0] - th)}°不足。膝を前へ引き上げる`);
+      else if (th > R.thigh[1] + TOL) push('bad', `${sj}腿上げ${fmt0(th)}、上がりすぎ。真下に置く準備を`);
+      else push('good', `${sj}腿上げ${fmt0(th)}、目安内。この高さを速い走りでも再現する`);
     }
     const sh = m(side + '_shin_angle_deg');
     if (sh !== null) {
-      if (sh < C.shinBack) lines.push(`${sj}脛${fmt0(sh)}、後ろに寝ている。膝の下に足を落とす意識で脛を立てる`);
-      else if (sh > C.shinForward) lines.push(`${sj}脛${fmt0(sh)}、前に倒れすぎ`);
-      else lines.push(`${sj}脛${fmt0(sh)}、立っている`);
+      if (sh < C.shinBack) push('bad', `${sj}脛${fmt0(sh)}、後ろに寝ている。膝の下に足を落とす意識で脛を立てる`);
+      else if (sh > C.shinForward) push('bad', `${sj}脛${fmt0(sh)}、前に倒れすぎ`);
+      else push('good', `${sj}脛${fmt0(sh)}、立っている`);
     }
     const kn = m(side + '_knee_angle_deg');
     if (kn !== null) {
-      if (kn < C.kneeAtThighLow) lines.push(`${sj}膝${fmt0(kn)}、畳みすぎ。腿を上げた位置で脛を立ててから置く`);
-      else if (kn > C.kneeAtThighHigh) lines.push(`${sj}膝${fmt0(kn)}、伸びすぎ。膝を畳んで引き上げる`);
+      if (kn < C.kneeAtThighLow) push('bad', `${sj}膝${fmt0(kn)}、畳みすぎ。腿を上げた位置で脛を立ててから置く`);
+      else if (kn > C.kneeAtThighHigh) push('bad', `${sj}膝${fmt0(kn)}、伸びすぎ。膝を畳んで引き上げる`);
     }
   } else if (label.startsWith('接地')) {
     const kn = m(side + '_knee_angle_deg');
     if (kn !== null) {
-      if (kn < C.kneeContactLow) lines.push(`${sj}膝${fmt0(kn)}、曲がりすぎ。軽く曲げて真下に置き、反発を使う`);
-      else if (kn > C.kneeContactHigh) lines.push(`${sj}膝${fmt0(kn)}、伸びすぎ。衝撃が大きくなる`);
-      else lines.push(`${sj}膝${fmt0(kn)}、目安内。この接地を繰り返す`);
+      if (kn < C.kneeContactLow) push('bad', `${sj}膝${fmt0(kn)}、曲がりすぎ。軽く曲げて真下に置き、反発を使う`);
+      else if (kn > C.kneeContactHigh) push('bad', `${sj}膝${fmt0(kn)}、伸びすぎ。衝撃が大きくなる`);
+      else push('good', `${sj}膝${fmt0(kn)}、目安内。この接地を繰り返す`);
     }
     const pos = m(side + '_foot_x_rel_hip_norm');
     if (pos !== null) {
-      if (pos > R.contactPos[1]) lines.push(`${sj}接地が体の前（${fmtSigned(pos)}）。真下に置く`);
-      else if (pos < R.contactPos[0]) lines.push(`${sj}接地が体の後ろ（${fmtSigned(pos)}）`);
-      else lines.push(`${sj}接地位置は真下付近（${fmtSigned(pos)}）`);
+      if (pos > R.contactPos[1]) push('bad', `${sj}接地が体の前（${fmtSigned(pos)}）。真下に置く`);
+      else if (pos < R.contactPos[0]) push('bad', `${sj}接地が体の後ろ（${fmtSigned(pos)}）`);
+      else push('good', `${sj}接地位置は真下付近（${fmtSigned(pos)}）`);
     }
     const an = m(side + '_ankle_angle_deg');
     if (an !== null) {
-      if (an < C.ankleLow) lines.push(`${sj}足首${fmt0(an)}、つま先が下がりすぎ。足首を固めて接地する`);
-      else if (an > C.ankleHigh) lines.push(`${sj}足首${fmt0(an)}、つま先が上がりすぎ`);
+      if (an < C.ankleLow) push('bad', `${sj}足首${fmt0(an)}、つま先が下がりすぎ。足首を固めて接地する`);
+      else if (an > C.ankleHigh) push('bad', `${sj}足首${fmt0(an)}、つま先が上がりすぎ`);
     }
   } else if (label.startsWith('離地')) {
     const hp = m(side + '_hip_angle_deg');
     if (hp !== null) {
-      if (hp < C.hipToeOffLow) lines.push(`${sj}股関節${fmt0(hp)}、伸展不足。脚を後ろに残して押し切る`);
-      else if (hp > C.hipToeOffHigh) lines.push(`${sj}股関節${fmt0(hp)}、反りすぎ`);
-      else lines.push(`${sj}股関節${fmt0(hp)}、伸展できている`);
+      if (hp < C.hipToeOffLow) push('bad', `${sj}股関節${fmt0(hp)}、伸展不足。脚を後ろに残して押し切る`);
+      else if (hp > C.hipToeOffHigh) push('bad', `${sj}股関節${fmt0(hp)}、反りすぎ`);
+      else push('good', `${sj}股関節${fmt0(hp)}、伸展できている`);
     }
     const kn = m(side + '_knee_angle_deg');
     if (kn !== null) {
-      if (kn < C.kneeToeOffLow) lines.push(`${sj}膝${fmt0(kn)}、離地で膝が曲がりすぎ。蹴り切ってから畳む`);
-      else lines.push(`${sj}膝${fmt0(kn)}、蹴り切れている`);
+      if (kn < C.kneeToeOffLow) push('bad', `${sj}膝${fmt0(kn)}、離地で膝が曲がりすぎ。蹴り切ってから畳む`);
+      else push('good', `${sj}膝${fmt0(kn)}、蹴り切れている`);
     }
     const oth = m(oside + '_thigh_lift_deg');
     if (oth !== null) {
-      lines.push(oth >= R.thigh[0]
-        ? `反対の${oj}腿上げ${fmt0(oth)}、シザースが効いている`
-        : `反対の${oj}腿上げ${fmt0(oth)}、シザースが弱い`);
+      if (oth >= R.thigh[0]) push('good', `反対の${oj}腿上げ${fmt0(oth)}、シザースが効いている`);
+      else push('bad', `反対の${oj}腿上げ${fmt0(oth)}、シザースが弱い`);
     }
   } else if (label.startsWith('腕振り')) {
     const el = m(side + '_elbow_angle_deg');
     if (el !== null) {
-      if (el > C.elbowHigh) lines.push(`${sj}肘${fmt0(el)}、伸びている。90°前後に曲げて前後に振る`);
-      else if (el < C.elbowLow) lines.push(`${sj}肘${fmt0(el)}、曲がりすぎ。少し開いて振る`);
-      else lines.push(`${sj}肘${fmt0(el)}、目安内。この曲げ方で振り続ける`);
+      if (el > C.elbowHigh) push('bad', `${sj}肘${fmt0(el)}、伸びている。90°前後に曲げて前後に振る`);
+      else if (el < C.elbowLow) push('bad', `${sj}肘${fmt0(el)}、曲がりすぎ。少し開いて振る`);
+      else push('good', `${sj}肘${fmt0(el)}、目安内。この曲げ方で振り続ける`);
     }
     const oth = m(oside + '_thigh_lift_deg');
     if (oth !== null) {
-      lines.push(oth >= R.thigh[0]
-        ? `反対の${oj}腿上げ${fmt0(oth)}、腕と脚の連動あり`
-        : `反対の${oj}腿上げ${fmt0(oth)}、連動が弱い。腕と対側脚を合わせて前へ`);
+      if (oth >= R.thigh[0]) push('good', `反対の${oj}腿上げ${fmt0(oth)}、腕と脚の連動あり`);
+      else push('bad', `反対の${oj}腿上げ${fmt0(oth)}、連動が弱い。腕と対側脚を合わせて前へ`);
     }
   }
   const trunk = m('trunk_lean_deg');
   if (trunk !== null) {
-    if (trunk < C.trunkLow) lines.push(`体幹${fmt0(trunk)}、立ちすぎ。軽い前傾を保つ`);
-    else if (trunk > C.trunkHigh) lines.push(`体幹${fmt0(trunk)}、前傾が強い。腰を立てて胸を開く`);
-    else lines.push(`体幹${fmt0(trunk)}、前傾は適正`);
+    if (trunk < C.trunkLow) push('bad', `体幹${fmt0(trunk)}、立ちすぎ。軽い前傾を保つ`);
+    else if (trunk > C.trunkHigh) push('bad', `体幹${fmt0(trunk)}、前傾が強い。腰を立てて胸を開く`);
+    else push('good', `体幹${fmt0(trunk)}、前傾は適正`);
   }
-  return lines.length ? lines.slice(0, 4) : ['判定材料が不足しています'];
+  if (!lines.length) return { lines: ['判定材料が不足しています'], tones: ['neutral'] };
+  return { lines: lines.slice(0, 4), tones: tones.slice(0, 4) };
 }
 
 function sprintEvDev(rows, i, label) {
@@ -515,13 +517,15 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
   const events = [...keep].sort((a, b) => a - b).map((i) => {
     const lb = raw.get(i);
     const hl = sprintHighlight(lb);
-    const lines = sprintEvLines(rows, i, lb);
+    const { lines, tones } = sprintEvLines(rows, i, lb);
     // 腿上げピークには反対腕との連動のずれを添える（ペアが取れた場面のみ）
     if (lb.startsWith('腿上げ') && lagByThighIndex.has(i)) {
-      lines.push(syncLagLine(lagByThighIndex.get(i)));
+      const lag = lagByThighIndex.get(i);
+      lines.push(syncLagLine(lag));
+      tones.push(Math.abs(Math.round(lag)) <= SPRINT.sync.guideMs ? 'good' : 'bad');
     }
     return {
-      index: i, label: lb, lines,
+      index: i, label: lb, lines, lineTones: tones,
       red: sprintRedLabels(lb), highlight: hl.bones, focus: hl.focus,
       timeS: rows[i].time_s,
     };
@@ -648,7 +652,8 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
     bad.push('腕と脚の連動がずれている');
   }
   found.sort((a, b) => ((a.prio || 0) - (b.prio || 0)) || (b.dev - a.dev));
-  const issues = hold.lowDetection ? [] : found.slice(0, 2);
+  const issues = hold.lowDetection ? [] : found.slice(0, 4);
+  issues.forEach((g, i) => { g.rank = i + 1; });
   const top = issues.length ? issues[0] : (hold.lowDetection ? null : { ...SPRINT.maintain, valueText: '主要な数値は目安内' });
   const guidance = { issues: top && !issues.length ? [top] : issues, top, provisional: false, hold: hold.lowDetection };
 
@@ -660,7 +665,8 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
     ];
   const cue = hold.lowDetection
     ? '判定保留：検出が少なく判定できません'
-    : '意識ポイント：' + top.point;
+    : top.point;
+  const cueDesc = hold.lowDetection ? '' : (top.pointDesc || '');
 
   // イベント別の目安: その場面で判定する指標だけに目安を付ける。
   // 膝の接地目安（150–170°）は接地イベントでのみ使う。
@@ -691,7 +697,7 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
       row('体幹', 'trunk', 'trunk_lean_deg', null),
     ];
   }
-  return { segments, segmentTimes: segmentTimes(rows, segments), direction, events, summaryRows, extraRows, notes, guidance, detection, hold, cue, metricFn, sync: syncBySide };
+  return { segments, segmentTimes: segmentTimes(rows, segments), direction, events, summaryRows, extraRows, notes, guidance, detection, hold, cue, cueDesc, metricFn, sync: syncBySide };
 }
 
 /* =====================================================================
@@ -1046,61 +1052,76 @@ export function kickGate(metricKey, angle) {
 function kickEventLines(kind, t, tm, angle) {
   const kj = SIDE_J[t.kick],
     sj = SIDE_J[t.support];
-  const lines = [];
+  const lines = [], tones = [];
+  const push = (tone, text) => { lines.push(text); tones.push(tone); };
   const gate = (k) => kickGate(k, angle);
   if (kind === 'step') {
     if (gate('lastStepSpeed') >= 1 && tm.lastStepSpeed !== null) {
-      lines.push(tm.lastStepSpeed >= KICK.issue.lastStepSlowMs ?
-        `最後の一歩の速さ ${tm.lastStepSpeed.toFixed(1)}m/s。加速して踏み込めている` :
-        `最後の一歩の速さ ${tm.lastStepSpeed.toFixed(1)}m/s。踏み込みが遅い。最後の一歩で加速する`);
+      if (tm.lastStepSpeed >= KICK.issue.lastStepSlowMs) {
+        push('good', `最後の一歩の速さ ${tm.lastStepSpeed.toFixed(1)}m/s。加速して踏み込めている`);
+      } else {
+        push('bad', `最後の一歩の速さ ${tm.lastStepSpeed.toFixed(1)}m/s。踏み込みが遅い。最後の一歩で加速する`);
+      }
     } else {
-      lines.push('この角度では最後の一歩の速さは判定できません');
+      push('neutral', 'この角度では最後の一歩の速さは判定できません');
     }
   } else if (kind === 'contact') {
     if (gate('supportShin') >= 1 && tm.supportShin !== null) {
-      lines.push(tm.supportShin >= KICK.issue.shinForwardDeg ?
-        `軸足のすね${Math.round(tm.supportShin)}°、後ろに倒れてブレーキが効いている` :
-        `軸足のすね${Math.round(tm.supportShin)}°、前に倒れている。すねを後ろに倒してブレーキをかける`);
+      if (tm.supportShin >= KICK.issue.shinForwardDeg) {
+        push('good', `軸足のすね${Math.round(tm.supportShin)}°、後ろに倒れてブレーキが効いている`);
+      } else {
+        push('bad', `軸足のすね${Math.round(tm.supportShin)}°、前に倒れている。すねを後ろに倒してブレーキをかける`);
+      }
     } else if (gate('supportShin') < 0) {
-      lines.push('この角度では軸足のすねは判定できません');
+      push('neutral', 'この角度では軸足のすねは判定できません');
     }
     if (tm.supportAP !== null && gate('supportAP') >= 1) {
-      lines.push(tm.supportAP < KICK.issue.supportBehindCm ?
-        `軸足はボールより${Math.abs(tm.supportAP)}cm手前。後ろに置かず真横に置く` :
-        `軸足の前後位置 ${tm.supportAP >= 0? '+': ''}${tm.supportAP}cm（正=奥）。ボールの真横に置けている`);
+      if (tm.supportAP < KICK.issue.supportBehindCm) {
+        push('bad', `軸足はボールより${Math.abs(tm.supportAP)}cm手前。後ろに置かず真横に置く`);
+      } else {
+        push('good', `軸足の前後位置 ${tm.supportAP >= 0 ? '+' : ''}${tm.supportAP}cm（正=奥）。ボールの真横に置けている`);
+      }
     } else if (tm.supportLat !== null && gate('supportLat') >= 1) {
-      lines.push(tm.supportLat > KICK.issue.supportLatFarCm ?
-        `軸足の横距離 ${tm.supportLat}cm、ボールから離れている。真横に杭を打つ` :
-        `軸足の横距離 ${tm.supportLat}cm。ボールの真横に置けている`);
+      if (tm.supportLat > KICK.issue.supportLatFarCm) {
+        push('bad', `軸足の横距離 ${tm.supportLat}cm、ボールから離れている。真横に杭を打つ`);
+      } else {
+        push('good', `軸足の横距離 ${tm.supportLat}cm。ボールの真横に置けている`);
+      }
     }
     if (tm.supportKneePlant !== null) {
-      lines.push(`軸足膝${Math.round(tm.supportKneePlant)}°（接地時）。接地直前に膝を伸ばしてブレーキをかける`);
+      push('neutral', `軸足膝${Math.round(tm.supportKneePlant)}°（接地時）。接地直前に膝を伸ばしてブレーキをかける`);
     }
   } else if (kind === 'backswing') {
-    lines.push('バックスイング最大（参考）。引きの大きさ自体は目標にしない');
-    if (tm.backswingThigh !== null) lines.push(`${kj}腿の後方への引き ${Math.round(Math.abs(tm.backswingThigh))}°`);
-    if (tm.backswingKneeMin !== null) lines.push(`${kj}膝の畳み ${Math.round(tm.backswingKneeMin)}°`);
+    push('neutral', 'バックスイング最大（参考）。引きの大きさ自体は目標にしない');
+    if (tm.backswingThigh !== null) push('neutral', `${kj}腿の後方への引き ${Math.round(Math.abs(tm.backswingThigh))}°`);
+    if (tm.backswingKneeMin !== null) push('neutral', `${kj}膝の畳み ${Math.round(tm.backswingKneeMin)}°`);
   } else if (kind === 'impact') {
     if (gate('estSpeed') >= 2 && tm.estBall) {
-      lines.push(`推定キック速度 約${tm.estBall.center}km/h（${tm.estBall.low}〜${tm.estBall.high}km/h、暫定換算）`);
+      push('neutral', `推定キック速度 約${tm.estBall.center}km/h（${tm.estBall.low}〜${tm.estBall.high}km/h、暫定換算）`);
     }
-    lines.push(`足の速さ ${tm.swingSpeedMs.toFixed(1)}m/s（インパクト推定）`);
+    push('neutral', `足の速さ ${tm.swingSpeedMs.toFixed(1)}m/s（インパクト推定）`);
     if (tm.impactKnee !== null && gate('impactKnee') >= 0) {
-      lines.push(tm.impactKnee >= KICK.issue.impactKneeBentDeg ?
-        `${kj}膝${Math.round(tm.impactKnee)}°、伸びて当たっている` :
-        `${kj}膝${Math.round(tm.impactKnee)}°、曲がったまま当たっている。足を棒にする`);
+      if (tm.impactKnee >= KICK.issue.impactKneeBentDeg) {
+        push('good', `${kj}膝${Math.round(tm.impactKnee)}°、伸びて当たっている`);
+      } else {
+        push('bad', `${kj}膝${Math.round(tm.impactKnee)}°、曲がったまま当たっている。膝と足首を固めて当てる`);
+      }
     }
     if (tm.impactAnkle !== null) {
-      lines.push(tm.impactAnkle >= KICK.issue.impactAnkleSoftDeg ?
-        `${kj}足首${Math.round(tm.impactAnkle)}°、固めて当たっていて蹴り足が重い` :
-        `${kj}足首${Math.round(tm.impactAnkle)}°、足首が負けている。足首を固めて当てる`);
+      if (tm.impactAnkle >= KICK.issue.impactAnkleSoftDeg) {
+        push('good', `${kj}足首${Math.round(tm.impactAnkle)}°、固めて当たっていて蹴り足が重い`);
+      } else {
+        push('bad', `${kj}足首${Math.round(tm.impactAnkle)}°、足首が負けている。足首を固めて当てる`);
+      }
     }
     if (tm.swingThrough !== null) {
-      lines.push(`振り抜き方向 ${tm.swingThrough}°（参考。フォロースルーは作らない）`);
+      push('neutral', `振り抜き方向 ${tm.swingThrough}°（参考。フォロースルーは作らない）`);
     }
   }
-  const out = lines.filter(Boolean);
-  return out.length ? out.slice(0, 4) : ['判定材料が不足しています'];
+  const pairs = lines.map((text, i) => [text, tones[i]]).filter(([text]) => Boolean(text));
+  if (!pairs.length) return { lines: ['判定材料が不足しています'], tones: ['neutral'] };
+  const kept = pairs.slice(0, 4);
+  return { lines: kept.map(([text]) => text), tones: kept.map(([, tone]) => tone) };
 }
 
 /* ---------- 履歴（前回との変化） ---------- */
@@ -1197,10 +1218,12 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
       ],
     ];
     for (const [kind, idx, label, hl, focus] of spec) {
+      const evLines = kickEventLines(kind, t, tm, angle);
       events.push({
         index: idx,
         label,
-        lines: kickEventLines(kind, t, tm, angle),
+        lines: evLines.lines,
+        lineTones: evLines.tones,
         red: [],
         highlight: hl,
         focus,
@@ -1332,7 +1355,8 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     });
   }
   found.sort((a, b) => a.prio - b.prio);
-  const issues = lowDetection ? [] : found.slice(0, 2);
+  const issues = lowDetection ? [] : found.slice(0, 4);
+  issues.forEach((g, i) => { g.rank = i + 1; });
   const top = issues.length ? issues[0] :
     (lowDetection ? null : {
       ...KICK.maintain,
@@ -1361,7 +1385,8 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
       chip: '次に試すこと',
       text: top ? `${top.drill}（意識ポイント：${top.point}）` : '場面ごとのチェックを確認'
     }, ];
-  const cue = lowDetection ? '判定保留：検出が少なく判定できません' : '意識ポイント：' + top.point;
+  const cue = lowDetection ? '判定保留：検出が少なく判定できません' : top.point;
+  const cueDesc = lowDetection ? '' : (top.pointDesc || '');
 
   const estBall = estimateBallSpeed(current.swingSpeedMs);
   const kickSummary = {
@@ -1404,13 +1429,16 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     const tm = t.metrics;
     const put = (sideName, v) => (sideName === 'left' ? [v, null] : [null, v]);
     const fmtDeg = (v) => (v === null || v === undefined ? '—' : Math.round(v) + '°');
-    const rowObj = (name, sideName, v, red = false) => {
+    const rowObj = (name, sideName, v, red = false, good = false) => {
       const [L, R] = sideName ? put(sideName, v) : [v, null];
+      const toneOf = (x) => (x === null || x === undefined) ? '' : red ? 'bad' : good ? 'good' : '';
       return {
         label: name,
         lText: fmtDeg(L),
         rText: fmtDeg(R),
         rangeText: '変化で見る',
+        toneL: toneOf(L),
+        toneR: toneOf(R),
         redL: red && L !== null,
         redR: red && R !== null,
       };
@@ -1418,7 +1446,8 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     const shinV = medAt(rows, i, t.support + '_shin_angle_deg');
     return [
       rowObj('軸足のすね', t.support, shinV,
-        label.startsWith('軸足接地') && shinV !== null && shinV < KICK.issue.shinForwardDeg),
+        label.startsWith('軸足接地') && shinV !== null && shinV < KICK.issue.shinForwardDeg,
+        label.startsWith('軸足接地') && shinV !== null && shinV >= KICK.issue.shinForwardDeg),
       rowObj('軸足膝', t.support, medAt(rows, i, t.support + '_knee_angle_deg')),
       rowObj('蹴り膝', t.kick, medAt(rows, i, t.kick + '_knee_angle_deg')),
       rowObj('股関節', t.kick, medAt(rows, i, t.kick + '_hip_angle_deg')),
@@ -1437,6 +1466,7 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     guidance,
     detection,
     cue,
+    cueDesc,
     metricFn,
     provisional: true,
     modeLabel: 'キック',

@@ -61,7 +61,7 @@ rounded:
   card: 28px
   inner: 24px
   field: 12px
-  choice: 16px
+  choice: 20px
   full: 9999px
 
 spacing:
@@ -95,18 +95,30 @@ components:
     rounded: "{rounded.full}"
     height: 48px
     padding: "0 24px"
+  mode-card-selected:
+    backgroundColor: "{colors.primary-container}"
+    textColor: "{colors.on-primary-container}"
+    borderColor: "{colors.primary}"
+    rounded: "{rounded.choice}"
+    padding: "16px 20px"
+  mode-card:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.on-surface}"
+    borderColor: "{colors.outline}"
+    rounded: "{rounded.choice}"
+    padding: "16px 20px"
   choice-chip-selected:
     backgroundColor: "{colors.primary-container}"
     textColor: "{colors.on-primary-container}"
     typography: "{typography.label}"
-    rounded: "{rounded.choice}"
+    rounded: "{rounded.full}"
     height: 48px
     padding: "0 20px"
   choice-chip:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.on-surface}"
     typography: "{typography.label}"
-    rounded: "{rounded.choice}"
+    rounded: "{rounded.full}"
     height: 48px
     padding: "0 20px"
   card:
@@ -184,11 +196,16 @@ elevation 2 を使う。ガラス風のぼかしや強いグラデーション�
 ## Shapes
 
 カード 28px、内側のカード・イベントカード 24px、ボタンと見出しチップは
-ピル（9999px）、入力・セレクトは 12px。選択UI（種目・撮影fps・
-撮影角度・蹴る足）は、1つの角丸を線で仕切るセグメンテッドではなく、
-角丸長方形（16px）のチップを 8px 間隔で複数並べてタップで選ぶ形にする
-（2026-12-12 ユーザー指摘）。選択中は primary-container 面、未選択は
-surface 面＋ outline の枠線。狭い画面では折り返し、横スクロールさせない。
+ピル（9999px）、入力・セレクトは 12px。選択UIは2026-12-12のユーザー決定で
+C案＋B案：種目（スプリント／キック）は等幅2枚の大きなカード
+（角丸20px、名前20px semibold＋説明1行、選択中は primary-container 面＋
+primary の枠線）、撮影fps・撮影角度・蹴る足はピルチップ
+（完全な丸み、8px間隔、高さ48px以上、選択中は primary-container 面）。
+実体はネイティブのラジオボタンで、面の塗りは `:has()` に依存せず
+`input:checked + span` で行う（古いブラウザでも崩れない）。
+ラジオ自体は sr-only 方式で視覚的に隠す。狭い画面では折り返し、
+横スクロールさせない。HTML/CSS/JS の不整合（キャッシュ）で崩れないよう、
+index.html の CSS/JS 参照にはバージョンクエリを付ける。
 
 ## Motion
 
@@ -208,9 +225,13 @@ transform / opacity のみで、対応していないブラウザでも表示は
 
 - **Filled button**：主な操作（動画ダウンロード、骨格再生）。
 - **Tonal button**：補助操作（CSV保存、別の動画、中止）。
-- **Choice chip**：種目・撮影fps・撮影角度・蹴る足の選択。角丸長方形の
-  チップを間隔をあけて並べ、タップで選ぶ。実体はラジオボタン
+- **Mode card（C案）**：種目の選択。等幅2枚の大きなカードに名前と説明。
+- **Choice chip（B案）**：撮影fps・撮影角度・蹴る足の選択。ピル型チップを
+  間隔をあけて並べ、タップで選ぶ。実体はラジオボタン
   （`radiogroup`）で、矢印キーでも切り替えられる。
+- **Cue hero**：小さな見出し「意識ポイント」→合図フレーズを大きく→
+  説明文を下に小さく。合図だけでは伝わらないため、必ず説明を添える
+  （2026-12-12 ユーザー指摘）。
 - **Drop zone（種目共通）**：スプリント／キックで切り替えない。タブ切替で
   ドロップ面を差し替えたり再描画したりせず、選択した動画も残す（2026-12-12
   ユーザー指摘）。種目だけの設定はドロップ面の外に追加表示する。
@@ -221,12 +242,27 @@ transform / opacity のみで、対応していないブラウザでも表示は
 - **Chain chart**：股関節→膝→足のピーク順序を折れ線で見せ、一言判定を添える。
 - **Drop zone**：破線枠の大きな面。クリック・ドロップに加え
   キーボード（Enter / Space）でもファイルを選べる。
-- **Progress**：primary-container のトラックに primary のバー。
-  `role="progressbar"` と `aria-valuenow` を更新する。
-- **Cue hero**：意識ポイントを primary-container 面に大きく表示。
+- **Progress**：段階ラベル（準備中→解析中→集計中）と全体%を大きく、
+  primary-container のトラックに primary のバー。
+  `role="progressbar"` と `aria-valuenow` を更新する。開始直後から表示し、
+  進捗の場所まで自動スクロールする。
 - **Chip**：いい点／悪い点／試すドリル等の見出しラベル。
 - **Event card**：キーフレーム＋コメント＋指標表。赤は判定対象のみ。
-- **Skeleton player**：inverse-surface（暗い面）のカードに置く。
+- **Video section**：等速動画→イベント動画→骨格だけ動画の順に、
+  各カードで生成→ブラウザ内再生→ダウンロード。スマホは縦積み、
+  広い画面では3列グリッド。骨格だけ動画は暗背景に骨格のみ
+  （胴体は白、左緑・右オレンジ・関節赤）。
+- **Polarity colors**：いい点は緑（#146C2E）、悪い点は赤（#B3261E）。
+  場面カードのコメント（左ボーダー＋文字色）と指標値（目安内=緑／
+  目安外=赤・太字）、集計表、いい点／悪い点に適用。色だけに頼らず
+  文言でも分かるようにする。
+- **Skeleton colors**：胴体と頭は白＋黒縁取り、左緑・右オレンジ・
+  関節赤。暗い服・暗背景でも明るい背景でも読める組み合わせ。
+- **PDF / event video**：サイトと同じトークン・チップ・極性色で統一。
+  PDFはA4・白カード・SPRINT & KICK 小見出し＋Form Analyzer。
+  イベント動画パネルは背景 #F8F9FA に白カード（角丸28）。
+- **Event card skeleton**：場面カードの骨格線は約2倍の太さ。
+  等速動画のオーバーレイは細いまま（2026-12-12 ユーザー指摘）。
 
 ## Do's and Don'ts
 

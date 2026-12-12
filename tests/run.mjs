@@ -2,11 +2,16 @@
  * 実行: node tests/run.mjs
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex } from '../js/metrics.js';
-import { parseModeParam } from '../js/config.js';
+import { parseModeParam, analysisProgressPct } from '../js/config.js';
 import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart } from '../js/analysis.js';
 import { detectBall } from '../js/ball.js';
+import { parseMp4Fps, snapFps } from '../js/fps.js';
+import { drawSkeleton } from '../js/render.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt } from '../js/video_export.js';
-import { fitRect } from '../js/render.js';
+import { fitRect, eventTableRows } from '../js/render.js';
+import { pdfFilename } from '../js/pdf.js';
+import { assessQuality } from '../js/pose.js';
+import { buildNotionText } from '../js/notion_copy.js';
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra = '') {
@@ -90,12 +95,15 @@ function gaitFrames(n = 180, mirror = false) {
   ok(labels.some((l) => l.startsWith('腿上げピーク（左）')), 'thigh peak event (left) detected');
   ok(labels.some((l) => l.startsWith('腕振り出し')), 'arm-forward event detected');
   ok(res.events.every((e) => e.lines.length >= 1), 'all events have comments');
+  ok(res.events.every((e) => Array.isArray(e.lineTones) && e.lineTones.length === e.lines.length
+    && e.lineTones.every((t) => ['good', 'bad', 'neutral'].includes(t))), 'sprint events carry line tones');
   const cad = res.extraRows.find((r) => r.label === 'ピッチ推定');
   ok(near(cad.value, 100, 145), 'cadence ~120', String(cad.value));
   const thighRow = res.summaryRows.find((r) => r.label === '腿上げピーク中央値');
   ok(near(thighRow.L, 52, 68), 'thigh median L ~62', String(thighRow.L));
   ok(res.metricFn(res.events[0].index, res.events[0].label).length === 6, 'metricFn returns 6 rows');
-  ok(res.cue.startsWith('意識ポイント：'), 'cue shows 意識ポイント', res.cue);
+  ok(res.cue.length > 0 && !res.cue.startsWith('意識ポイント'), 'cue is phrase only (label in UI)', res.cue);
+  ok(typeof res.cueDesc === 'string' && res.cueDesc.length > 10, 'cue has explanation', res.cueDesc);
   ok(res.guidance && res.guidance.top && res.guidance.top.drill && res.guidance.top.checkText,
     'guidance has drill + next check');
   ok(res.detection && res.detection.detected === 180 && res.detection.total === 180,
@@ -178,12 +186,14 @@ function kickFrames(n = 90) {
   ok(res.events.map((e) => e.label).join(',').includes('最後の一歩'), 'last-step event present');
   ok(!res.events.some((e) => e.label.includes('フォロー')), 'no follow-through event');
   ok(res.events.every((e) => e.lines.length >= 1), 'kick events have comments');
+  ok(res.events.every((e) => Array.isArray(e.lineTones) && e.lineTones.length === e.lines.length), 'kick events carry line tones');
   ok(res.summaryRows.length > 0, 'kick summary rows exist');
   ok(res.summaryRows.every((r) => !('range' in r)), 'kick summary has no guide ranges');
   ok(near(t.metrics.impactKnee, 150, 180), 'impact knee ~165', String(t.metrics.impactKnee));
   ok(res.guidance && res.guidance.top && res.guidance.provisional === true, 'kick guidance present (provisional)');
   ok(res.guidance.dontList && res.guidance.dontList.length >= 5, 'kick guidance has やらないこと list');
-  ok(res.cue.startsWith('意識ポイント：'), 'kick cue shows 意識ポイント', res.cue);
+  ok(res.cue.length > 0 && !res.cue.startsWith('意識ポイント'), 'kick cue is phrase only', res.cue);
+  ok(typeof res.cueDesc === 'string' && res.cueDesc.length > 10, 'kick cue has explanation', res.cueDesc);
   ok(res.kick && res.kick.estBall && res.kick.estBall.center > 0, 'estimated ball speed on side view', JSON.stringify(res.kick && res.kick.estBall));
   ok(res.kick.chain && res.kick.chain.judgment.length > 0, 'chain judgment present', res.kick.chain && res.kick.chain.judgment);
   ok(res.modeLabel === 'キック', 'modeLabel is キック');
@@ -278,7 +288,8 @@ console.log('[guidance] issues + hold');
   const res = analyzeSprint(rows, movingSegments(rows, 30), 1, 30, 30);
   ok(res.guidance.top && res.guidance.top.id === 'sprint_shin_back', 'shin issue is top guidance',
     res.guidance.top && res.guidance.top.id);
-  ok(res.cue === '意識ポイント：膝の下に足を落とす', 'cue is shin 意識ポイント', res.cue);
+  ok(res.cue === '膝の下に足を落とす', 'cue is shin phrase', res.cue);
+  ok(res.cueDesc.includes('脛'), 'cueDesc explains shin cue', res.cueDesc);
   ok(res.guidance.top.drill.includes('Aマーチ'), 'guidance drill from mapping table');
   ok(res.guidance.top.checkMetric === 'shin' && !!res.guidance.top.checkCriterion, 'guidance has stable check metric');
 
@@ -604,6 +615,186 @@ console.log('[kick] speed / gating / history / ball');
   ]);
   ok(kg.bad.length === 1 && kg.good.length === 1, 'classify kick shin lines', JSON.stringify(kg));
   ok(kg.cues.some((c) => c.includes('ブレーキをかける')), 'classify kick cue extracted', JSON.stringify(kg.cues));
+}
+
+/* ============ 解析の進捗%（段階→全体%） ============ */
+console.log('[progress] stage pct mapping');
+{
+  ok(analysisProgressPct('prepare', 0) === 0, 'prepare start 0%');
+  ok(analysisProgressPct('prepare', 1) === 5, 'prepare end 5%');
+  ok(analysisProgressPct('pose', 0) === 5, 'pose start 5%');
+  ok(analysisProgressPct('pose', 0.5) === 50, 'pose half 50%');
+  ok(analysisProgressPct('pose', 1) === 95, 'pose end 95%');
+  ok(analysisProgressPct('summarize', 0) === 95, 'summarize start 95%');
+  ok(analysisProgressPct('summarize', 1) === 100, 'summarize end 100%');
+  ok(analysisProgressPct('pose', 2) === 95, 'frac clamped above');
+  ok(analysisProgressPct('pose', -1) === 5, 'frac clamped below');
+  ok(analysisProgressPct('unknown', 0.5) === 50, 'unknown stage falls back to pose');
+}
+
+
+/* ============ fps自動判定（MP4/MOVコンテナ解析） ============ */
+console.log('[fps] mp4 box parser');
+{
+  const box = (type, payload) => {
+    const b = new Uint8Array(8 + payload.length);
+    const v = new DataView(b.buffer);
+    v.setUint32(0, b.length);
+    for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
+    b.set(payload, 8);
+    return b;
+  };
+  const u32s = (...vals) => {
+    const b = new Uint8Array(vals.length * 4);
+    const v = new DataView(b.buffer);
+    vals.forEach((x, i) => v.setUint32(i * 4, x));
+    return b;
+  };
+  const cat = (...parts) => {
+    const b = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+    let o = 0;
+    for (const p of parts) { b.set(p, o); o += p.length; }
+    return b;
+  };
+  // mdhd version0: version/flags, creation, modification, timescale, duration
+  const mdhd = (timescale) => box('mdhd', u32s(0, 0, 0, timescale, 0));
+  const hdlr = (handler) => box('hdlr', cat(u32s(0, 0),
+    new Uint8Array([...handler].map((c) => c.charCodeAt(0))), u32s(0, 0, 0)));
+  const stts = (entries) => box('stts', u32s(0, entries.length, ...entries.flat()));
+  const trak = (timescale, entries, handler = 'vide') => box('trak',
+    box('mdia', cat(mdhd(timescale), hdlr(handler),
+      box('minf', box('stbl', stts(entries))))));
+  const mp4 = (...traks) => cat(box('ftyp', u32s(0, 0)), box('moov', cat(...traks))).buffer;
+
+  const cases = [
+    [30, 90000, [[300, 3000]]],
+    [60, 60000, [[600, 1000]]],
+    [120, 120000, [[1200, 1000]]],
+    [240, 240000, [[2400, 1000]]],
+    [59.94, 60000, [[600, 1001]]],
+  ];
+  for (const [want, ts, entries] of cases) {
+    const got = parseMp4Fps(mp4(trak(ts, entries)));
+    ok(got && near(got.fps, want - 0.05, want + 0.05), `fps ${want} parsed`, JSON.stringify(got));
+  }
+  // 可変フレームレート: 平均fps
+  const vfr = parseMp4Fps(mp4(trak(60000, [[100, 1000], [100, 2000]])));
+  ok(vfr && near(vfr.fps, 39.9, 40.1), 'vfr average fps 40', JSON.stringify(vfr));
+  // 音声トラックは無視して映像トラックを読む
+  const withAudio = parseMp4Fps(mp4(trak(48000, [[100, 1024]], 'soun'), trak(60000, [[600, 1000]])));
+  ok(withAudio && near(withAudio.fps, 59.9, 60.1), 'audio trak skipped', JSON.stringify(withAudio));
+  ok(parseMp4Fps(new ArrayBuffer(16)) === null, 'garbage -> null');
+  ok(parseMp4Fps(null) === null, 'null -> null');
+  ok(snapFps(29.97) === 30 && snapFps(59.94) === 60 && snapFps(119.88) === 120
+    && snapFps(239.76) === 240 && snapFps(25) === 30 && snapFps(50) === 60
+    && snapFps(480) === 240, 'snapFps nearest option');
+  ok(snapFps(0) === null && snapFps(NaN) === null, 'snapFps invalid -> null');
+}
+
+/* ============ 骨格だけ動画・場面カードの線の太さ ============ */
+console.log('[video] skeleton kind + card line width');
+{
+  const d = new Date(2026, 11, 12, 17, 30);
+  ok(makeFilename('skeleton', 'mp4', d, 'スプリント') === 'スプリント_骨格_20261212_1730.mp4',
+    'skeleton filename sprint', makeFilename('skeleton', 'mp4', d, 'スプリント'));
+  ok(makeFilename('skeleton', 'mp4', d, 'キック') === 'キック_骨格_20261212_1730.mp4',
+    'skeleton filename kick', makeFilename('skeleton', 'mp4', d, 'キック'));
+  // drawSkeleton の線幅: widthMul=2 で芯・縁取り・関節が2倍、thin は従来通り
+  const widths = [];
+  const mockCtx = {
+    strokeStyle: '', fillStyle: '', lineWidth: 0, lineCap: '',
+    beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {},
+    stroke() { widths.push(this.lineWidth); },
+  };
+  const pts = { l_sh: [0, 0], r_sh: [10, 0], l_hip: [0, 20], r_hip: [10, 20] };
+  drawSkeleton(mockCtx, pts, { scale: 1 });
+  const normal = [...widths]; widths.length = 0;
+  drawSkeleton(mockCtx, pts, { scale: 1, widthMul: 2 });
+  const doubled = [...widths]; widths.length = 0;
+  drawSkeleton(mockCtx, pts, { scale: 1, thin: true });
+  const thin = [...widths];
+  ok(normal.length > 0 && doubled.every((w, i) => Math.abs(w - normal[i] * 2) < 1e-9),
+    'card skeleton lines 2x', JSON.stringify({ normal, doubled }));
+  ok(thin[0] < normal[0], 'video overlay stays thin', JSON.stringify({ thin, normal }));
+}
+
+
+/* ============ 場面カードの色分け（極性） ============ */
+console.log('[tone] event line polarity + table coloring');
+{
+  const rows = eventTableRows({ index: 0, label: '腿上げピーク（左）', red: [] },
+    () => [['腿上げ', 60, 40, 55, 65], ['体幹', 7, null, 3, 10], ['股関節', 160, 160, null, null]]);
+  ok(rows[0].toneL === 'good' && rows[0].toneR === 'bad', 'in-range green / out-of-range red', JSON.stringify(rows[0]));
+  ok(rows[1].toneL === 'good' && rows[1].toneR === '', 'null value no color', JSON.stringify(rows[1]));
+  ok(rows[2].toneL === '' && rows[2].toneR === '', 'no range no color', JSON.stringify(rows[2]));
+}
+
+
+console.log('[pdf] filename');
+ok(pdfFilename('sprint', new Date(2026, 11, 12, 17, 40)) === 'フォーム分析結果_スプリント_20261212_1740.pdf',
+  'sprint pdf filename', pdfFilename('sprint', new Date(2026, 11, 12, 17, 40)));
+ok(pdfFilename('kick', new Date(2026, 0, 3, 9, 5)) === 'フォーム分析結果_キック_20260103_0905.pdf',
+  'kick pdf filename', pdfFilename('kick', new Date(2026, 0, 3, 9, 5)));
+
+
+console.log('[quality] assessQuality');
+ok(assessQuality({ detectRate: 0.95, heightRatio: 0.6 }).length === 0, 'good filming: no warning');
+ok(assessQuality({ detectRate: 0.3, heightRatio: 0.6 }).length === 1, 'low detection warns');
+ok(assessQuality({ detectRate: 0.9, heightRatio: 0.1 }).length === 1, 'small person warns');
+ok(assessQuality({ detectRate: 0.9, heightRatio: 0.1 })[0].includes('半分以上'), 'advice mentions half frame height');
+ok(assessQuality({ detectRate: 0.2, heightRatio: 0.1 }).length === 2, 'both problems warn twice');
+
+console.log('[notion] copy text');
+{
+  const result = {
+    cue: '肘で後ろの壁を叩く',
+    cueDesc: '肘を曲げたまま前後に振ってください。',
+    notes: [{ chip: 'いい点', text: '接地位置が真下' }, { chip: '悪い点', text: '肘が伸びている' }],
+    guidance: { issues: [
+      { rank: 1, label: '肘が伸びている', valueText: '肘 左151°', drill: '壁タッチドリル', point: '肘で後ろの壁を叩く', pointDesc: '説明', checkText: '肘角度' },
+      { rank: 2, label: '脛が寝ている', valueText: '脛 -30°', drill: '真下置きドリル', point: '真下に置いて、すぐ離す', pointDesc: '', checkText: '脛角度' },
+      { rank: 3, label: '腿上げ不足', valueText: '腿上げ 45°', drill: 'Aマーチ', point: '膝を前に引き上げる', pointDesc: '', checkText: '腿上げ' },
+    ] },
+    summaryRows: [
+      { label: '腿上げピーク中央値', L: 64, R: 75.8, range: [55, 65], unit: '°' },
+      { label: '接地時膝角度', L: 157.3, R: 149.2, range: [150, 170], unit: '°' },
+      { label: '肘角度中央値', L: 151.1, R: 144.8, range: [90, 120], unit: '°' },
+    ],
+    extraRows: [{ label: 'ピッチ推定', value: 200, range: [180, 200], unit: ' spm' }],
+    sync: null,
+  };
+  const txt = buildNotionText({ mode: 'sprint', result, fileName: 'run1.mp4', date: new Date(2026, 11, 12) });
+  ok(txt.includes('名前：2026-12-12 スプリント'), 'notion name field');
+  ok(txt.includes('アプリ：フォーム分析'), 'notion app field');
+  ok(txt.includes('種目・モード：スプリント'), 'notion mode field');
+  ok(txt.includes('腿上げ角度：69.9'), 'notion thigh representative', txt.split('\n').find((l) => l.includes('腿上げ角度')));
+  ok(txt.includes('課題1位：肘が伸びている'), 'notion top issue');
+  ok(txt.includes('意識ポイント：肘で後ろの壁を叩く'), 'notion cue field');
+  ok(txt.includes('映像ファイル名：run1.mp4'), 'notion file name');
+  ok(txt.includes('数値JSON：{'), 'notion metrics json');
+  ok(txt.includes('1. 1位：肘が伸びている') && txt.includes('3. 3位：腿上げ不足'), 'notion ranking');
+  ok(txt.includes('- おすすめドリル：Aマーチ'), 'notion: drill for 3rd issue too');
+  ok((txt.match(/意識ポイント「/g) || []).length === 1, 'notion: cue only from #1 in ranking');
+  {
+    const jsonLine = txt.split('\n').find((l) => l.startsWith('- 数値JSON：'));
+    const parsed = JSON.parse(jsonLine.replace('- 数値JSON：', ''));
+    ok(Array.isArray(parsed.issues) && parsed.issues.length === 3
+      && parsed.issues[2].rank === 3 && parsed.issues[2].drill === 'Aマーチ'
+      && parsed.issues[0].point === '肘で後ろの壁を叩く' && parsed.issues[1].point === null,
+      'notion: issues array in JSON with rank/drill');
+  }
+  ok(txt.includes('| 腿上げピーク中央値 |'), 'notion metrics table');
+  const kickTxt = buildNotionText({
+    mode: 'kick', fileName: 'kick.mp4', date: new Date(2026, 11, 12),
+    result: {
+      cue: '軸足はボールの真横に置く', cueDesc: '説明', notes: [],
+      guidance: { issues: [{ rank: 1, label: '軸足位置', valueText: '前後 -8cm', drill: '杭打ち', point: '軸足はボールの真横に置く', pointDesc: '', checkText: '軸足位置' }] },
+      summaryRows: [{ label: '軸足のすね', value: -5, diff: 2, unit: '°' }],
+      kick: { estBall: { center: 82, low: 79, high: 88 }, swingSpeedMs: 17.5, lastStepSpeed: 3.2, supportShin: -5, sideLabel: '右足', trials: 1, angleLabel: '真横', chain: null },
+    },
+  });
+  ok(kickTxt.includes('推定球速kmh：82'), 'notion kick ball speed');
+  ok(kickTxt.includes('種目・モード：キック'), 'notion kick mode');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

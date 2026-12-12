@@ -4,31 +4,33 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex">
-<title>フォーム分析 | スプリント・キック</title>
-<link rel="stylesheet" href="css/style.css">
+<title>Sprint &amp; Kick Form Analyzer｜スプリントとキックのフォーム分析</title>
+<link rel="stylesheet" href="css/style.css?v=0.2.3">
 </head>
 <body>
 
 <header>
-  <h1>フォーム分析</h1>
+  <p class="eyebrow">SPRINT &amp; KICK</p>
+  <h1>Form <span class="accent">Analyzer</span></h1>
   <p>動画を入れるだけで、スプリントとキックのフォームを数値で振り返れます。動画は端末の外に出ません。</p>
 </header>
 <main>
   <section class="card">
     <h2>1. 種目と動画を選ぶ</h2>
     <div class="mode-row">
-      <div class="chip-group" role="radiogroup" aria-label="種目">
-        <label class="choice-chip"><input type="radio" name="mode" value="sprint" checked><span>スプリント</span></label>
-        <label class="choice-chip"><input type="radio" name="mode" value="kick"><span>キック</span></label>
+      <div class="chip-group mode-group" role="radiogroup" aria-label="種目">
+        <label class="choice-chip mode-card"><input type="radio" name="mode" value="sprint" checked><span><span class="mode-name">スプリント</span><span class="mode-desc">走り方を分析</span></span></label>
+        <label class="choice-chip mode-card"><input type="radio" name="mode" value="kick"><span><span class="mode-name">キック</span><span class="mode-desc">蹴り方を分析</span></span></label>
       </div>
       <div class="fps" id="fps-label">
         <span class="fps-title" id="fps-title">撮影fps</span>
         <div class="chip-group" role="radiogroup" aria-labelledby="fps-title">
-          <label class="choice-chip"><input type="radio" name="fps" value="30" checked><span>30（通常）</span></label>
-          <label class="choice-chip"><input type="radio" name="fps" value="60"><span>60</span></label>
+          <label class="choice-chip"><input type="radio" name="fps" value="30"><span>30</span></label>
+          <label class="choice-chip"><input type="radio" name="fps" value="60" checked><span>60（通常）</span></label>
           <label class="choice-chip"><input type="radio" name="fps" value="120"><span>120</span></label>
           <label class="choice-chip"><input type="radio" name="fps" value="240"><span>240</span></label>
         </div>
+        <span class="dl-note" id="fps-note" aria-live="polite"></span>
       </div>
     </div>
     <!-- 動画ドロップは種目共通。タブを切り替えても切り替わらず、選択した動画も残る -->
@@ -37,7 +39,7 @@
         <div class="big">ここに動画をドロップ</div>
         <div>またはクリックしてファイルを選ぶ（mp4 / mov / webm）</div>
         <div style="margin-top:8px;font-size:13px">分析したい動きの前後だけ切り取ってアップロードしてください。立っている部分や歩き戻しは自動で除きます。</div>
-        <div id="selected-file" class="selected-file hidden"></div>
+        <div id="selected-file" class="selected-file hidden"><span id="selected-file-name"></span><button type="button" id="clear-file" class="clear-btn" aria-label="選択中の動画を削除">×</button></div>
       </div>
       <input type="file" id="file" aria-label="動画ファイル" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" class="hidden">
       <div class="privacy">解析はすべてこの端末のブラウザ内で行われます。動画がサーバーに送信されることはありません。姿勢推定モデルもこのページに含まれているため、読み込みのための通信は発生しません。</div>
@@ -65,6 +67,11 @@
           <label class="choice-chip"><input type="radio" name="side" value="left"><span>左足</span></label>
         </div>
       </div>
+      <div class="kick-setting-row">
+        <span class="kick-setting-label">前回の記録</span>
+        <span class="dl-note" id="history-note"></span>
+        <button type="button" class="sub" id="history-delete">履歴を削除</button>
+      </div>
       <p class="privacy">キックは基本のインステップ（静止ボール）に対応しています。助走の最後の一歩からインパクトまでが入るように撮ってください。推定キック速度は真横のときだけ出ます。</p>
     </div>
     <!-- ボール位置の確認（キックのみ。自動検出→タップで修正） -->
@@ -85,8 +92,21 @@
       <button class="act hidden" id="run-btn">解析する</button>
       <span class="dl-note" id="run-note"></span>
     </div>
+    <div id="quality-panel" class="quality-panel hidden" role="alert">
+      <h3 class="dl-title">撮影条件の確認</h3>
+      <div id="quality-warnings"></div>
+      <p class="dl-note">このまま解析することもできますが、撮り直すと数値の精度が上がります。</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
+        <button class="act" id="quality-proceed">このまま解析する</button>
+        <button class="sub" id="quality-cancel">やめる（撮り直す）</button>
+      </div>
+    </div>
     <div id="progress-wrap">
-      <div class="bar" role="progressbar" aria-label="骨格推定の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><i id="progress-bar"></i></div>
+      <div class="progress-head">
+        <span class="progress-stage" id="progress-stage">解析中…</span>
+        <span class="progress-pct" id="progress-pct"></span>
+      </div>
+      <div class="bar" role="progressbar" aria-label="解析の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><i id="progress-bar"></i></div>
       <div id="progress-text"></div>
       <div style="margin-top:10px"><button class="sub" id="cancel">中止する</button></div>
     </div>
@@ -96,44 +116,61 @@
   <section class="card hidden" id="result-card">
     <h2>2. 結果</h2>
     <div id="summary"></div>
-    <div style="margin-top:14px"><div class="cue-box" id="cue"></div></div>
+    <div style="margin-top:14px"><div class="cue-box"><div class="cue-label">意識ポイント</div><div class="cue-phrase" id="cue"></div><div class="cue-desc" id="cue-desc"></div></div></div>
     <div class="notes" id="notes" style="margin-top:12px"></div>
     <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
+      <button class="sub" id="pdf-btn">PDFをダウンロード</button>
+      <button class="sub" id="notion-btn">Notionに貼れる形でコピー</button>
+      <a class="dl-note" href="https://app.notion.com/p/4347a2f3f62d8138b0dbec95edbc2cd2" target="_blank" rel="noopener">解析記録_DBを開く</a>
       <button class="sub" id="csv-btn">計測データ（CSV）を保存</button>
       <button class="sub" id="again-btn">別の動画を解析する</button>
     </div>
-    <div class="dl-block">
-      <h3 class="dl-title">動画をダウンロード</h3>
-      <div class="dl-row">
-        <button class="act" id="dl-realtime">等速動画をダウンロード</button>
-        <span class="dl-note" id="dl-realtime-note"></span>
-      </div>
-      <div class="dl-row">
-        <button class="act" id="dl-event">イベント動画をダウンロード</button>
-        <span class="dl-note" id="dl-event-note"></span>
-      </div>
-      <p class="dl-note" style="margin-top:10px">等速動画は骨格つきの実時間再生、イベント動画は場面ごとに2秒止まって数値とコメントを表示します。生成はこの端末の中で行われ、mp4形式（環境によりwebm）で保存されます。</p>
-      <div id="dl-progress" class="hidden">
-        <div class="bar" role="progressbar" aria-label="動画生成の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="dl-track"><i id="dl-bar"></i></div>
-        <div id="dl-progress-text"></div>
-        <div style="margin-top:10px"><button class="sub" id="dl-cancel">中止する</button></div>
-      </div>
-      <div id="dl-status" aria-live="polite"></div>
-    </div>
   </section>
 
-  <section class="card hidden" id="skel-card">
-    <h2>骨格だけの再生</h2>
-    <canvas id="skel-canvas" width="960" height="540" role="img" aria-label="骨格だけの再生"></canvas>
-    <div class="skel-ctrl">
-      <button class="act" id="skel-play">再生</button>
-      <input type="range" id="skel-scrub" min="0" max="100" value="0" aria-label="再生位置">
-      <label>速度
-        <select id="skel-speed" aria-label="再生速度"><option value="0.25">0.25倍</option><option value="0.5" selected>0.5倍</option><option value="1">1倍</option></select>
-      </label>
+  <section class="card hidden" id="video-card">
+    <h2>3. 動画</h2>
+    <p class="dl-note">作った動画はこの画面で再生でき、そのままダウンロードもできます。生成はこの端末の中で行われ、mp4形式（環境によりwebm）で保存されます。</p>
+    <div class="video-grid">
+      <div class="video-item" data-kind="realtime">
+        <h3 class="dl-title">等速動画 <span class="dl-note" id="dl-realtime-note"></span></h3>
+        <p class="dl-note">骨格つきの実時間再生です。</p>
+        <video class="video-preview hidden" id="preview-realtime" controls playsinline preload="metadata"></video>
+        <div class="dl-row">
+          <button class="act" id="gen-realtime">作って再生</button>
+          <button class="sub" id="dl-realtime" disabled>ダウンロード</button>
+        </div>
+      </div>
+      <div class="video-item" data-kind="event">
+        <h3 class="dl-title">イベント動画 <span class="dl-note" id="dl-event-note"></span></h3>
+        <p class="dl-note">場面ごとに2秒止まって、数値とコメントを表示します。</p>
+        <video class="video-preview hidden" id="preview-event" controls playsinline preload="metadata"></video>
+        <div class="dl-row">
+          <button class="act" id="gen-event">作って再生</button>
+          <button class="sub" id="dl-event" disabled>ダウンロード</button>
+        </div>
+      </div>
+      <div class="video-item" data-kind="skeleton">
+        <h3 class="dl-title">骨格だけ動画 <span class="dl-note" id="dl-skeleton-note"></span></h3>
+        <p class="dl-note">暗い背景に骨格だけを表示します（左は緑、右はオレンジ）。</p>
+        <video class="video-preview hidden" id="preview-skeleton" controls playsinline preload="metadata"></video>
+        <div class="dl-row">
+          <button class="act" id="gen-skeleton">作って再生</button>
+          <button class="sub" id="dl-skeleton" disabled>ダウンロード</button>
+        </div>
+      </div>
     </div>
-    <div class="legend" style="margin-top:8px"><span class="dot l"></span>左　<span class="dot r"></span>右　／　全員、左から右へ走る向きに揃えて表示します</div>
+    <div id="dl-progress" class="hidden">
+      <div class="progress-head">
+        <span class="progress-stage" id="dl-stage">生成中…</span>
+        <span class="progress-pct" id="dl-pct"></span>
+      </div>
+      <div class="bar" role="progressbar" aria-label="動画生成の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="dl-track"><i id="dl-bar"></i></div>
+      <div id="dl-progress-text"></div>
+      <div style="margin-top:10px"><button class="sub" id="dl-cancel">中止する</button></div>
+    </div>
+    <div id="dl-status" aria-live="polite"></div>
   </section>
+
 
   <section class="card hidden" id="events-card">
     <h2>場面ごとのチェック</h2>
@@ -155,6 +192,6 @@
   </section>
 </main>
 <video id="src" muted playsinline></video>
-<script type="module" src="js/app.js"></script>
+<script type="module" src="js/app.js?v=0.2.3"></script>
 </body>
 </html>

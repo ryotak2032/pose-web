@@ -27,26 +27,30 @@ function line(ctx, a, b, color, w) {
 export function drawSkeleton(ctx, pts, opts = {}) {
   const scale = opts.scale || 1;
   const thin = !!opts.thin;
+  // widthMul: 場面カードの静止画は約2倍の太さ（ユーザー指摘 2026-12-12）。
+  // 等速動画のオーバーレイ（thin）は従来の細さのまま。
+  const wm = opts.widthMul || 1;
+  const colors = { ...COLORS, ...(opts.colors || {}) };
   const hl = opts.highlight || [];
   const hlKey = new Set(hl.map(([a, b]) => a + '|' + b));
   for (const [a, b] of BONES) {
-    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], COLORS.outline, (thin ? 4.6 : 7) * scale);
+    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], colors.outline, (thin ? 4.6 : 7) * scale * wm);
   }
   for (const [a, b, side] of BONES) {
-    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], COLORS[side], (thin ? 2.6 : 4) * scale);
+    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], colors[side], (thin ? 2.6 : 4) * scale * wm);
   }
   for (const [a, b] of hl) {
-    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], COLORS.highlight, (thin ? 4.2 : 6) * scale);
+    if (pts[a] && pts[b]) line(ctx, pts[a], pts[b], colors.highlight, (thin ? 4.2 : 6) * scale * wm);
   }
   for (const name of LM_NAMES) {
     if (name === 'nose' || !pts[name]) continue;
-    ctx.fillStyle = COLORS.outline;
-    ctx.beginPath(); ctx.arc(pts[name][0], pts[name][1], (thin ? 3.6 : 5) * scale, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = COLORS.joint;
-    ctx.beginPath(); ctx.arc(pts[name][0], pts[name][1], (thin ? 2.4 : 3.4) * scale, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = colors.outline;
+    ctx.beginPath(); ctx.arc(pts[name][0], pts[name][1], (thin ? 3.6 : 5) * scale * wm, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = colors.joint;
+    ctx.beginPath(); ctx.arc(pts[name][0], pts[name][1], (thin ? 2.4 : 3.4) * scale * wm, 0, Math.PI * 2); ctx.fill();
   }
   if (opts.focus && pts[opts.focus]) {
-    ctx.strokeStyle = COLORS.highlight; ctx.lineWidth = 3 * scale;
+    ctx.strokeStyle = colors.highlight; ctx.lineWidth = 3 * scale * wm;
     ctx.beginPath(); ctx.arc(pts[opts.focus][0], pts[opts.focus][1], (thin ? 17 : 14) * scale, 0, Math.PI * 2); ctx.stroke();
   }
   // 頭: 肩中点から体幹方向に円を置く
@@ -57,10 +61,10 @@ export function drawSkeleton(ctx, pts, opts = {}) {
     const tl = Math.hypot(tv[0], tv[1]) || 1;
     const center = [shMid[0] + tv[0] / tl * tl * 0.30, shMid[1] + tv[1] / tl * tl * 0.30];
     const r = Math.max(10 * scale, Math.min(22 * scale, tl * 0.16));
-    ctx.fillStyle = COLORS.outline;
+    ctx.fillStyle = colors.outline;
     ctx.beginPath(); ctx.arc(center[0], center[1], r, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = COLORS.torso;
-    ctx.beginPath(); ctx.arc(center[0], center[1], r - 2 * scale, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = colors.torso;
+    ctx.beginPath(); ctx.arc(center[0], center[1], Math.max(2 * scale, r - 2 * scale * wm), 0, Math.PI * 2); ctx.fill();
   }
 }
 
@@ -69,7 +73,7 @@ export function isOut(v, range) {
   if (v === null || v === undefined || !range) return false;
   return v < range[0] - TOL || v > range[1] + TOL;
 }
-function rangeText(range, unit) {
+export function rangeText(range, unit) {
   if (!range) return '—';
   return `${range[0]}–${range[1]}${unit || ''}`;
 }
@@ -105,7 +109,9 @@ export function renderSummary(el, result, modeId) {
         text += ` <span class="cell-sub">(${(pct >= 0 ? '+' : '') + Math.round(pct)}%)</span>`;
       }
     }
-    return `<td class="${isOut(v, range) ? 'out' : ''}">${text}</td>`;
+    const tone = (range && v !== null && v !== undefined)
+      ? (isOut(v, range) ? 'out' : 'in') : '';
+    return `<td class="${tone}">${text}</td>`;
   };
   if (modeId === 'sprint') {
     html += '<div class="table-scroll"><table class="stats"><thead><tr><th>項目</th>'
@@ -119,7 +125,7 @@ export function renderSummary(el, result, modeId) {
     for (const r of result.extraRows) {
       html += `<tr><td>${r.label}</td>`
         + (r.hold ? '<td colspan="2" class="hold">判定保留</td>'
-          : `<td colspan="2" class="${isOut(r.value, r.range) ? 'out' : ''}">${fmtVal(r.value, r.unit)}</td>`)
+          : `<td colspan="2" class="${r.range && r.value !== null && r.value !== undefined ? (isOut(r.value, r.range) ? 'out' : 'in') : ''}">${fmtVal(r.value, r.unit)}</td>`)
         + `<td>${rangeText(r.range, r.unit)}</td></tr>`;
     }
     html += '</tbody></table></div>';
@@ -227,20 +233,34 @@ function renderKickSummary(result) {
 }
 
 export function renderNotes(el, notes, guidance) {
-  let html = notes.map((n) => `<div><span class="chip">${n.chip}</span>${n.text}</div>`).join('');
+  let html = notes.map((n) => {
+    const tone = n.chip === 'いい点' ? ' tone-good' : n.chip === '悪い点' ? ' tone-bad' : '';
+    return `<div class="note-line${tone}"><span class="chip${tone}">${n.chip}</span>${n.text}</div>`;
+  }).join('');
   // 試すドリルと、次回チェックする数値（課題→ドリル→意識ポイント→次回チェック）
   if (guidance && guidance.issues && guidance.issues.length) {
-    html += '<div class="guidance"><span class="chip">試すドリルと、次回チェックする数値</span>';
-    for (const g of guidance.issues) {
-      html += '<div class="issue">'
-        + `<div class="issue-head">課題：${g.label}${g.valueText ? `（${g.valueText}）` : ''}</div>`
-        + `<div>おすすめドリル：${g.drill}</div>`
-        + `<div>意識ポイント：${g.point}</div>`
-        + `<div>次回チェックする数値：${g.checkText}</div>`
-        + `<div class="issue-guide">動きの目安：${g.guide}</div>`
-        + (g.dont ? `<div class="issue-guide">やらないこと：${g.dont}</div>` : '')
-        + '</div>';
-    }
+    html += '<div class="guidance"><span class="chip">課題の順位と、試すドリル</span>';
+    guidance.issues.forEach((g, i) => {
+      const rank = g.rank || i + 1;
+      if (i < 2) {
+        // 上位1〜2件は詳細（ドリル・意識ポイント・次回チェック）
+        html += '<div class="issue">'
+          + `<div class="issue-head"><span class="rank-badge">${rank}位</span>課題：${g.label}${g.valueText ? `（${g.valueText}）` : ''}</div>`
+          + `<div>おすすめドリル：${g.drill}</div>`
+          + `<div>意識ポイント「${g.point}」</div>`
+          + (g.pointDesc ? `<div class="issue-guide">${g.pointDesc}</div>` : '')
+          + `<div>次回チェックする数値：${g.checkText}</div>`
+          + `<div class="issue-guide">動きの目安：${g.guide}</div>`
+          + (g.dont ? `<div class="issue-guide">やらないこと：${g.dont}</div>` : '')
+          + '</div>';
+      } else {
+        // 3位以降は順位と数値だけ簡潔に
+        html += '<div class="issue issue-compact">'
+          + `<div class="issue-head"><span class="rank-badge rank-badge-sub">${rank}位</span>${g.label}${g.valueText ? `（${g.valueText}）` : ''}</div>`
+          + `<div class="issue-guide">次回チェックする数値：${g.checkText}</div>`
+          + '</div>';
+      }
+    });
     if (guidance.dontList && guidance.dontList.length) {
       html += `<div class="issue-guide" style="margin-top:10px">やらないこと：${guidance.dontList.join('／')}</div>`;
     }
@@ -263,11 +283,14 @@ function redSet(red) {
 }
 
 /* イベントの指標表データ（カードとイベント動画パネルで共用）。
- * 赤はその場面で判定する指標（ev.red）のうち目安外のものだけ。 */
+ * 目安のある値は 目安内=緑（tone 'good'）/ 目安外=赤（'bad'）で
+ * ぱっと見で分かるようにする（2026-12-12 ユーザー指摘。
+ * 従来の「赤は判定対象の1〜2指標だけ」は撤廃）。目安なしは通常色。 */
 export function eventTableRows(ev, metricFn) {
   const rows = metricFn(ev.index, ev.label);
   if (rows.length && rows[0] && !Array.isArray(rows[0])) return rows; // キック形式
-  const reds = redSet(ev.red);
+  const tone = (v, range) => (!range || v === null || v === undefined)
+    ? '' : (isOut(v, range) ? 'bad' : 'good');
   return rows.map(([label, L, R, lo, hi]) => {
     const range = (lo === null || lo === undefined) ? null : [lo, hi];
     return {
@@ -275,8 +298,10 @@ export function eventTableRows(ev, metricFn) {
       lText: fmtVal(L, '°'),
       rText: fmtVal(R, '°'),
       rangeText: range ? lo + '–' + hi + '°' : '—',
-      redL: (reds.has(label + '|L') || reds.has(label)) && isOut(L, range),
-      redR: reds.has(label + '|R') && isOut(R, range),
+      toneL: tone(L, range),
+      toneR: tone(R, range),
+      redL: tone(L, range) === 'bad',
+      redR: tone(R, range) === 'bad',
     };
   });
 }
@@ -293,14 +318,17 @@ export async function renderEvents(el, events, metricFn, getKeyframe) {
     body.className = 'body';
     let table = '<table><thead><tr><th>項目</th><th>L</th><th>R</th><th>目安</th></tr></thead><tbody>';
     for (const r of eventTableRows(ev, metricFn)) {
+      const cls = (tone, red) => (tone === 'bad' || red) ? 'out' : tone === 'good' ? 'in' : '';
       table += `<tr><td>${r.label}</td>`
-        + `<td class="${r.redL ? 'out' : ''}">${r.lText}</td>`
-        + `<td class="${r.redR ? 'out' : ''}">${r.rText}</td>`
+        + `<td class="${cls(r.toneL, r.redL)}">${r.lText}</td>`
+        + `<td class="${cls(r.toneR, r.redR)}">${r.rText}</td>`
         + `<td>${r.rangeText}</td></tr>`;
     }
     table += '</tbody></table>';
+    const tones = ev.lineTones || [];
     body.innerHTML = `<h3>${ev.label} <span style="color:var(--muted);font-size:12px">${ev.timeS.toFixed(1)}秒</span></h3>`
-      + '<ul>' + ev.lines.map((l) => `<li>${l}</li>`).join('') + '</ul>' + table;
+      + '<ul class="ev-lines">' + ev.lines.map((l, i) =>
+        `<li class="tone-${tones[i] || 'neutral'}">${l}</li>`).join('') + '</ul>' + table;
     card.appendChild(body);
     el.appendChild(card);
     // キーフレーム描画（人物周辺クロップ + 骨格）
@@ -340,7 +368,7 @@ function drawKeyframe(canvas, img, lmFull, ev) {
   for (const k of Object.keys(pts)) {
     mapped[k] = [(pts[k][0] * W - x0) / sw * canvas.width, (pts[k][1] * H - y0) / sh * canvas.height];
   }
-  drawSkeleton(ctx, mapped, { highlight: ev.highlight, focus: ev.focus, scale: canvas.width / 640 });
+  drawSkeleton(ctx, mapped, { highlight: ev.highlight, focus: ev.focus, scale: canvas.width / 640, widthMul: 2 });
 }
 
 /* ---------- 骨格だけの再生 ---------- */
@@ -460,7 +488,9 @@ export class SkeletonPlayer {
 /* ---------- 動画書き出し用の描画（等速動画・イベント動画で共用） ---------- */
 export const FONT_STACK = '"Google Sans","Roboto",system-ui,-apple-system,"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif';
 const INK = '#1F1F1F', MUTED = '#444746', HAIRLINE = '#C4C7C5', DIVIDER = '#E9EEF6';
-const RED = '#D93A2B', GREEN = '#2E9E57', BLUE = '#0B57D0';
+const RED = '#B3261E', GREEN = '#146C2E', BLUE = '#0B57D0';
+const BG = '#F8F9FA', PRIMARY_CONTAINER = '#D3E3FD';
+const GOOD_BG = '#D3E8D2', BAD_BG = '#F9DEDC';
 
 /* 元サイズを枠に収める（contain）矩形。余白は背景色で埋める前提。 */
 export function fitRect(sw, sh, dw, dh) {
@@ -493,6 +523,8 @@ export function drawSkeletonFrame(ctx, pts, opts = {}) {
     focus: opts.focus || null,
     scale: opts.scale || 1,
     thin: opts.thin !== false,
+    widthMul: opts.widthMul || 1,
+    colors: opts.colors || null,
   });
 }
 
@@ -505,17 +537,18 @@ function rr(ctx, x, y, w, h, r) {
 
 function panelChip(ctx, x, y, text, color) {
   ctx.font = `600 16px ${FONT_STACK}`;
-  const w = ctx.measureText(text).width + 24;
-  ctx.fillStyle = '#F0F4F9';
-  ctx.strokeStyle = HAIRLINE; ctx.lineWidth = 1;
+  const w = ctx.measureText(text).width + 36;
+  const bg = text === 'いい点' ? GOOD_BG : text === '悪い点' ? BAD_BG : PRIMARY_CONTAINER;
+  const fg = text === 'いい点' ? '#0D4D20' : text === '悪い点' ? '#7A1A14' : '#041E49';
+  ctx.fillStyle = bg;
   ctx.beginPath();
-  rr(ctx, x, y, w, 26, 13);
-  ctx.fill(); ctx.stroke();
+  rr(ctx, x, y, w, 28, 14);
+  ctx.fill();
   ctx.fillStyle = color;
-  ctx.beginPath(); ctx.arc(x + 13, y + 13, 4, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = INK;
+  ctx.beginPath(); ctx.arc(x + 15, y + 14, 4.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = fg;
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, x + 23, y + 14);
+  ctx.fillText(text, x + 26, y + 15);
   ctx.textBaseline = 'alphabetic';
   return w;
 }
@@ -526,12 +559,24 @@ function panelChip(ctx, x, y, text, color) {
  *       nextText, progress (0..1) } */
 export function drawEventPanel(ctx, p) {
   const { x, y, w, h } = p;
-  ctx.fillStyle = '#ffffff';
+  // サイトと同じGoogle/Materialデザイン: 背景 #F8F9FA、白カード角丸28
+  ctx.fillStyle = BG;
   ctx.fillRect(x, y, w, h);
-  const pad = 28;
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = HAIRLINE; ctx.lineWidth = 1;
+  ctx.beginPath();
+  rr(ctx, x + 14, y + 14, w - 28, h - 28, 28);
+  ctx.fill(); ctx.stroke();
+  const pad = 42;
   const innerW = w - pad * 2;
-  let cy = y + 30;
+  let cy = y + 40;
 
+  ctx.fillStyle = BLUE;
+  ctx.font = `700 13px ${FONT_STACK}`;
+  try { ctx.letterSpacing = '4px'; } catch { /* 非対応でも可 */ }
+  ctx.fillText('SPRINT & KICK', x + pad, cy + 13);
+  try { ctx.letterSpacing = '0px'; } catch { /* noop */ }
+  cy += 30;
   ctx.fillStyle = INK;
   ctx.font = `600 34px ${FONT_STACK}`;
   ctx.fillText(p.title || '', x + pad, cy + 30);
@@ -560,7 +605,7 @@ export function drawEventPanel(ctx, p) {
   } else {
     // 指標表（項目 / L / R / 目安）
     cy += 14;
-    const colL = x + pad + 168, colR = x + pad + 262, colRange = x + pad + 356;
+    const colL = x + pad + 150, colR = x + pad + 238, colRange = x + pad + 326;
     ctx.font = `600 15px ${FONT_STACK}`;
     ctx.fillStyle = MUTED;
     ctx.fillText('項目', x + pad, cy + 15);
@@ -575,11 +620,13 @@ export function drawEventPanel(ctx, p) {
       ctx.font = `400 20px ${FONT_STACK}`;
       ctx.fillStyle = INK;
       ctx.fillText(r.label, x + pad, cy);
-      ctx.font = `${r.redL ? '700' : '400'} 20px ${FONT_STACK}`;
-      ctx.fillStyle = r.redL ? RED : INK;
+      const toneColor = (tone, red) => (tone === 'bad' || red) ? RED
+        : tone === 'good' ? GREEN : INK;
+      ctx.font = `${r.toneL || r.redL ? '700' : '400'} 20px ${FONT_STACK}`;
+      ctx.fillStyle = toneColor(r.toneL, r.redL);
       ctx.fillText(r.lText, colL, cy);
-      ctx.font = `${r.redR ? '700' : '400'} 20px ${FONT_STACK}`;
-      ctx.fillStyle = r.redR ? RED : INK;
+      ctx.font = `${r.toneR || r.redR ? '700' : '400'} 20px ${FONT_STACK}`;
+      ctx.fillStyle = toneColor(r.toneR, r.redR);
       ctx.fillText(r.rText, colR, cy);
       ctx.font = `400 18px ${FONT_STACK}`;
       ctx.fillStyle = MUTED;
@@ -607,9 +654,9 @@ export function drawEventPanel(ctx, p) {
       if (!g.lines.length) continue;
       if (cy > y + h - 160) break; // チップ＋最低1行が入らない場合は出さない
       panelChip(ctx, x + pad, cy, g.label, g.color);
-      cy += 33;
+      cy += 38;
       ctx.font = `400 20px ${FONT_STACK}`;
-      ctx.fillStyle = INK;
+      ctx.fillStyle = g.label === 'いい点' ? GREEN : g.label === '悪い点' ? RED : INK;
       for (const lineText of g.lines) {
         for (const wl of wrapText(ctx, lineText, innerW)) {
           if (cy > y + h - 105) break;
@@ -633,7 +680,7 @@ export function drawEventPanel(ctx, p) {
   ctx.beginPath(); ctx.arc(x + pad + 52, ly - 5, 5, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = MUTED;
   ctx.fillText('右', x + pad + 63, ly);
-  ctx.fillText('赤は目安から外れた判定対象の数値', x + pad + 96, ly);
+  ctx.fillText('緑は目安内、赤は目安外', x + pad + 96, ly);
 }
 
 /* ---------- CSV ---------- */

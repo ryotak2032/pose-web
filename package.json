@@ -2,9 +2,9 @@
   "name": "pose-web",
   "private": true,
   "scripts": {
-    "check": "node --check js/config.js && node --check js/metrics.js && node --check js/analysis.js && node --check js/ball.js && node --check js/pose.js && node --check js/render.js && node --check js/video_export.js && node --check js/app.js",
+    "check": "node --check js/config.js && node --check js/metrics.js && node --check js/analysis.js && node --check js/ball.js && node --check js/fps.js && node --check js/pose.js && node --check js/render.js && node --check js/video_export.js && node --check js/app.js && node --check js/pdf.js && node --check js/notion_copy.js",
     "test": "node tests/run.mjs"
   },
   "type": "module",
-  "version": "0.2.1"
+  "version": "0.2.3"
 }
