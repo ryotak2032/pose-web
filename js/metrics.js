@@ -199,6 +199,14 @@ export function buildRows(frames, direction) {
         row[side + '_ankle_full_x'] = r1(fr.crop.x0 + P[ank][0] * fr.crop.box / OUT);
         row[side + '_ankle_full_y'] = r1(fr.crop.y0 + P[ank][1] * fr.crop.box / OUT);
         row[side + '_foot_full_y'] = row[side + '_ankle_full_y'];
+        // キック分析用: 元動画ピクセル座標（速度・軸足位置・骨盤の傾きに使う）
+        const full = (k) => [r1(fr.crop.x0 + P[k][0] * fr.crop.box / OUT),
+                             r1(fr.crop.y0 + P[k][1] * fr.crop.box / OUT)];
+        const [hipFx, hipFy] = full(hip), [kneeFx, kneeFy] = full(knee);
+        const [footFx, footFy] = full(foot);
+        row[side + '_hip_full_x'] = hipFx; row[side + '_hip_full_y'] = hipFy;
+        row[side + '_knee_full_x'] = kneeFx; row[side + '_knee_full_y'] = kneeFy;
+        row[side + '_toe_full_x'] = footFx; row[side + '_toe_full_y'] = footFy;
         row[side + '_knee_angle_deg'] = r1(angleDeg(P[hip], P[knee], P[ank]));
         row[side + '_hip_angle_deg'] = r1(angleDeg(P[sh], P[hip], P[knee]));
         row[side + '_ankle_angle_deg'] = r1(angleDeg(P[knee], P[ank], P[foot]));

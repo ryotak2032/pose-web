@@ -126,6 +126,8 @@ export function renderSummary(el, result, modeId) {
     if (result.hold && (result.hold.holdL || result.hold.holdR)) {
       html += '<p class="detect-line">判定保留（検出が少なく判定できません）の項目は、人物が大きく写る距離で撮り直すと判定できます。</p>';
     }
+  } else if (result.kick) {
+    html += renderKickSummary(result);
   } else {
     html += '<div class="table-scroll"><table class="stats"><thead><tr><th>項目</th><th>値（中央値）</th><th>目安</th></tr></thead><tbody>';
     for (const r of result.summaryRows) {
@@ -136,6 +138,92 @@ export function renderSummary(el, result, modeId) {
     html += '</tbody></table></div>';
   }
   el.innerHTML = html;
+}
+
+
+/* ---------- キック集計（変化を主役に、目安は原則出さない） ---------- */
+function diffText(diff, unit) {
+  if (diff === null || diff === undefined) return '—';
+  const sign = diff > 0 ? '+' : '';
+  const v = Number.isInteger(diff) ? String(diff) : diff.toFixed(1);
+  return `${sign}${v}${unit || ''}`;
+}
+
+export function chainChartSvg(chain) {
+  if (!chain || !chain.series || !chain.series.length) return '';
+  const W = 640, H = 190, padL = 8, padR = 8, padT = 30, padB = 26;
+  const allMs = chain.series.flatMap((s) => s.pts.map((p) => p[0]));
+  const minMs = Math.min(...allMs, -50), maxMs = Math.max(...allMs, 10);
+  const x = (ms) => padL + (ms - minMs) / (maxMs - minMs) * (W - padL - padR);
+  const y = (v) => padT + (1 - v) * (H - padT - padB);
+  const colors = { thigh: '#1F2A44', shank: '#0B57D0', foot: '#E67E22' };
+  let svg = `<svg class="chain-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="力の伝わりチャート">`;
+  svg += `<line x1="${x(0)}" y1="${padT}" x2="${x(0)}" y2="${H - padB}" stroke="#C4C7C5" stroke-dasharray="4 4"/>`;
+  svg += `<text x="${x(0)}" y="${H - 8}" text-anchor="middle" font-size="12" fill="#444746">インパクト</text>`;
+  for (const s of chain.series) {
+    const pts = s.pts.map(([ms, v]) => `${x(ms).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+    svg += `<polyline points="${pts}" fill="none" stroke="${colors[s.key]}" stroke-width="3" stroke-linejoin="round"/>`;
+  }
+  // ピーク位置の点とラベル
+  for (const p of chain.peaks) {
+    svg += `<circle cx="${x(p.ms)}" cy="${y(1)}" r="5" fill="${colors[p.key]}"/>`;
+    svg += `<text x="${x(p.ms)}" y="${y(1) - 10}" text-anchor="middle" font-size="13" font-weight="600" fill="${colors[p.key]}">${p.label}</text>`;
+  }
+  svg += '</svg>';
+  return svg;
+}
+
+function renderKickSummary(result) {
+  const k = result.kick;
+  let html = '';
+  html += `<p class="detect-line">${k.sideLabel}のキック ${k.trials}回／撮影角度：${k.angleLabel}`
+    + (k.ballKnown ? `／ボール位置：${k.ballSource === 'tap' ? 'タップ指定' : '自動検出'}` : '／ボール位置：不明')
+    + '</p>';
+  // 主役: 推定キック速度（真横のみ）＋主指標
+  html += '<div class="kick-headline">';
+  if (k.estBall) {
+    html += `<div class="kick-speed"><div class="kick-speed-label">推定キック速度（暫定換算）</div>`
+      + `<div class="kick-speed-value">約${k.estBall.center}<span class="kick-speed-unit">km/h</span></div>`
+      + `<div class="kick-speed-sub">${k.estBall.low}〜${k.estBall.high}km/h ／ 足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'}m/s</div></div>`;
+  } else {
+    html += `<div class="kick-speed"><div class="kick-speed-label">推定キック速度</div>`
+      + '<div class="kick-speed-sub">この角度では判定できません（真横で撮ると出ます）</div></div>';
+  }
+  html += '<div class="kick-main">'
+    + `<div><span class="kick-main-label">最後の一歩の速さ</span><span class="kick-main-value">${k.lastStepSpeed !== null ? k.lastStepSpeed.toFixed(1) + 'm/s' : '—'}</span></div>`
+    + `<div><span class="kick-main-label">軸足のすね角度</span><span class="kick-main-value">${k.supportShin !== null ? Math.round(k.supportShin) + '°' : '—'}</span></div>`
+    + `<div class="kick-main-sub">蹴り足の「重さ」の代理：足首 ${k.impactAnkle !== null ? Math.round(k.impactAnkle) + '°' : '—'}／骨盤の傾き ${k.pelvisTilt !== null ? Math.round(k.pelvisTilt) + '°' : '—'}</div>`
+    + '</div></div>';
+  if (!k.hasPrev) {
+    html += '<p class="detect-line">前回の記録がありません。次回から変化が見られます。</p>';
+  } else {
+    html += `<p class="detect-line">前回比は同じ側（${k.sideLabel}）の前回記録との差です。</p>`;
+  }
+  html += '<div class="table-scroll"><table class="stats"><thead><tr><th>項目</th><th>値（中央値）</th><th>前回比</th><th>見方</th></tr></thead><tbody>';
+  for (const r of result.summaryRows) {
+    const val = r.holdText
+      ? `<td class="hold">${r.holdText}</td>`
+      : `<td>${fmtVal(r.value, r.unit)}${r.reference ? ' <span class="cell-sub">（参考）</span>' : ''}</td>`;
+    html += `<tr><td>${r.label}</td>${val}`
+      + `<td>${r.holdText ? '—' : diffText(r.diff, r.unit)}</td>`
+      + `<td class="cell-note">${r.note}</td></tr>`;
+  }
+  html += '</tbody></table></div>';
+  html += '<p class="privacy">軸足位置の測り方：前後は軸足の足首とボール中心の差（正=ボールより奥、負=手前）、'
+    + '横は軸足の外側からボール中心までです。'
+    + `実寸は身長${k.heightCm}cm${k.heightAssumed ? '（未入力のため170cm換算）' : ''}で換算しています。`
+    + '推定キック速度は足の速さ×1.25〜1.40（中心1.3）の暫定換算です。</p>';
+  // 力の伝わり: チャート＋一言判定（数値は詳細として下に）
+  if (k.chain) {
+    html += '<div class="chain-block"><h3 class="dl-title">力の伝わり</h3>'
+      + `<p class="chain-judgment">${k.chain.judgment}</p>`
+      + chainChartSvg(k.chain)
+      + '<p class="privacy">股関節→膝→足の順にピークが来ると、力の伝わりが綺麗です。'
+      + 'ピークの時刻（インパクト比）：'
+      + k.chain.peaks.map((p) => `${p.label} ${p.ms}ms`).join('／')
+      + '</p></div>';
+  }
+  return html;
 }
 
 export function renderNotes(el, notes, guidance) {
@@ -150,9 +238,15 @@ export function renderNotes(el, notes, guidance) {
         + `<div>意識ポイント：${g.point}</div>`
         + `<div>次回チェックする数値：${g.checkText}</div>`
         + `<div class="issue-guide">動きの目安：${g.guide}</div>`
+        + (g.dont ? `<div class="issue-guide">やらないこと：${g.dont}</div>` : '')
         + '</div>';
     }
-    if (guidance.provisional) html += '<div class="issue-guide">シュートの課題と目安は暫定です。</div>';
+    if (guidance.dontList && guidance.dontList.length) {
+      html += `<div class="issue-guide" style="margin-top:10px">やらないこと：${guidance.dontList.join('／')}</div>`;
+    }
+    if (guidance.provisional) {
+      html += `<div class="issue-guide">${guidance.provisionalText || '課題と目安は暫定です。'}</div>`;
+    }
     html += '</div>';
   }
   el.innerHTML = html;
@@ -172,6 +266,7 @@ function redSet(red) {
  * 赤はその場面で判定する指標（ev.red）のうち目安外のものだけ。 */
 export function eventTableRows(ev, metricFn) {
   const rows = metricFn(ev.index, ev.label);
+  if (rows.length && rows[0] && !Array.isArray(rows[0])) return rows; // キック形式
   const reds = redSet(ev.red);
   return rows.map(([label, L, R, lo, hi]) => {
     const range = (lo === null || lo === undefined) ? null : [lo, hi];
@@ -229,8 +324,12 @@ function drawKeyframe(canvas, img, lmFull, ev) {
   }
   if (!Object.keys(pts).length) { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); return; }
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-  const bw = Math.max(maxX - minX, (maxY - minY) * (W / H)) * 1.7;
-  const bh = bw * (H / W) * (canvas.height / canvas.width) * (W / H);
+  // キャンバスの縦横比に合うクロップを人物の周りに取る
+  const ratio = canvas.width / canvas.height; // 表示アスペクト
+  let bh = (maxY - minY) * 1.35;
+  let bw = bh * (H / W) * ratio;
+  if (bw < (maxX - minX) * 1.5) { bw = (maxX - minX) * 1.5; bh = bw * (W / H) / ratio; }
+  bw = Math.min(1, bw); bh = Math.min(1, bh);
   const x0 = Math.max(0, Math.min(1 - bw, cx - bw / 2)) * W;
   const y0 = Math.max(0, Math.min(1 - bh, cy - bh / 2)) * H;
   const sw = bw * W, sh = bh * H;

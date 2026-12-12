@@ -4,14 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex">
-<title>フォーム分析 | スプリント</title>
+<title>フォーム分析 | スプリント・キック</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 
 <header>
   <h1>フォーム分析</h1>
-  <p>動画を入れるだけで、スプリントのフォームを数値で振り返れます。動画は端末の外に出ません。</p>
+  <p>動画を入れるだけで、スプリントとキックのフォームを数値で振り返れます。動画は端末の外に出ません。</p>
 </header>
 <main>
   <section class="card">
@@ -19,35 +19,78 @@
     <div class="mode-row">
       <div class="segmented" role="group" aria-label="種目">
         <button class="mode-btn active" id="mode-sprint" aria-pressed="true">スプリント</button>
-        <button class="mode-btn" id="mode-shoot" aria-pressed="false">シュート</button>
+        <button class="mode-btn" id="mode-kick" aria-pressed="false">キック</button>
       </div>
-      <label class="fps" id="fps-label">撮影fps
-        <select id="fps-select" aria-label="撮影fps">
-          <option value="30" selected>30（通常）</option>
-          <option value="60">60</option>
-          <option value="120">120（スロー）</option>
-          <option value="240">240（スロー）</option>
-        </select>
-      </label>
+      <div class="fps" id="fps-label">
+        <span class="fps-title" id="fps-title">撮影fps</span>
+        <div class="segmented" role="radiogroup" aria-labelledby="fps-title">
+          <label class="fps-chip"><input type="radio" name="fps" value="30" checked><span>30（通常）</span></label>
+          <label class="fps-chip"><input type="radio" name="fps" value="60"><span>60</span></label>
+          <label class="fps-chip"><input type="radio" name="fps" value="120"><span>120</span></label>
+          <label class="fps-chip"><input type="radio" name="fps" value="240"><span>240</span></label>
+        </div>
+      </div>
     </div>
+    <!-- 動画ドロップは種目共通。タブを切り替えても切り替わらず、選択した動画も残る -->
     <div id="upload-area">
       <div id="drop" role="button" tabindex="0" aria-label="動画ファイルを選ぶ">
         <div class="big">ここに動画をドロップ</div>
         <div>またはクリックしてファイルを選ぶ（mp4 / mov / webm）</div>
         <div style="margin-top:8px;font-size:13px">分析したい動きの前後だけ切り取ってアップロードしてください。立っている部分や歩き戻しは自動で除きます。</div>
+        <div id="selected-file" class="selected-file hidden"></div>
       </div>
       <input type="file" id="file" aria-label="動画ファイル" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" class="hidden">
       <div class="privacy">解析はすべてこの端末のブラウザ内で行われます。動画がサーバーに送信されることはありません。姿勢推定モデルもこのページに含まれているため、読み込みのための通信は発生しません。</div>
-      <div id="progress-wrap">
-        <div class="bar" role="progressbar" aria-label="骨格推定の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><i id="progress-bar"></i></div>
-        <div id="progress-text"></div>
-        <div style="margin-top:10px"><button class="sub" id="cancel">中止する</button></div>
+    </div>
+    <!-- キックだけの設定（ドロップゾーンとは別に、追加で表示する） -->
+    <div id="kick-settings" class="kick-settings hidden">
+      <div class="kick-setting-row">
+        <span class="kick-setting-label">撮影角度</span>
+        <div class="segmented" role="group" aria-label="撮影角度">
+          <button class="mode-btn angle-btn active" data-angle="side" aria-pressed="true">真横</button>
+          <button class="mode-btn angle-btn" data-angle="diag" aria-pressed="false">斜め後ろ</button>
+          <button class="mode-btn angle-btn" data-angle="rear" aria-pressed="false">真後ろ</button>
+        </div>
       </div>
-      <div id="status" aria-live="polite"></div>
+      <div class="kick-setting-row">
+        <label class="kick-setting-label" for="height-input">身長（cm）</label>
+        <input type="number" id="height-input" min="100" max="220" step="1" placeholder="170" aria-label="身長（cm）">
+        <span class="dl-note">速度と距離の換算に使います。未入力は170cm換算</span>
+      </div>
+      <div class="kick-setting-row">
+        <label class="kick-setting-label" for="side-select">蹴る足</label>
+        <select id="side-select" aria-label="蹴る足">
+          <option value="" selected>自動で判定</option>
+          <option value="right">右足</option>
+          <option value="left">左足</option>
+        </select>
+      </div>
+      <p class="privacy">キックは基本のインステップ（静止ボール）に対応しています。助走の最後の一歩からインパクトまでが入るように撮ってください。推定キック速度は真横のときだけ出ます。</p>
     </div>
-    <div id="shoot-soon" class="hidden">
-      <p class="soon-text">シュート分析は準備中です。スプリント分析を仕上げてから、撮影角度ごとの判定と推定シュート速度を含めて作ります。</p>
+    <!-- ボール位置の確認（キックのみ。自動検出→タップで修正） -->
+    <div id="ball-panel" class="ball-panel hidden">
+      <h3 class="dl-title">ボール位置の確認</h3>
+      <p id="ball-status" class="dl-note" aria-live="polite"></p>
+      <canvas id="ball-canvas" width="960" height="540" role="img" aria-label="ボール位置を指定する画面。ボールをタップしてください"></canvas>
+      <div class="kick-setting-row">
+        <label class="kick-setting-label" for="ball-frame">表示フレーム</label>
+        <input type="range" id="ball-frame" min="0" max="100" value="25" aria-label="表示フレーム">
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
+        <button class="act" id="ball-confirm">この位置で解析する</button>
+        <button class="sub" id="ball-skip">ボール位置なしで解析する</button>
+      </div>
     </div>
+    <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+      <button class="act hidden" id="run-btn">解析する</button>
+      <span class="dl-note" id="run-note"></span>
+    </div>
+    <div id="progress-wrap">
+      <div class="bar" role="progressbar" aria-label="骨格推定の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><i id="progress-bar"></i></div>
+      <div id="progress-text"></div>
+      <div style="margin-top:10px"><button class="sub" id="cancel">中止する</button></div>
+    </div>
+    <div id="status" aria-live="polite"></div>
   </section>
 
   <section class="card hidden" id="result-card">
@@ -103,10 +146,12 @@
       <li>カメラは固定し、真横から撮る。</li>
       <li>人物が画面の高さの半分以上になる距離で撮る。小さすぎると精度が落ちます。</li>
       <li>スプリントは走り始めから走り終わりまで、歩き戻しを含めない区間が理想です。動画の中の動いている部分だけを自動で分析範囲にします。</li>
+      <li>キックは静止ボールで、助走の最後の一歩からインパクトまでが入るように撮ります。真横が標準で、軸足の横位置や体の開きを見たい日は斜め後ろ／真後ろで撮ります。壁当てだと撮影条件が安定します。</li>
+      <li>キックは60fps以上、できれば120〜240fpsのスローモーションが正確です。</li>
       <li>逆光・暗い場所は避ける。明るい屋外が最も安定します。</li>
       <li>スローモーションで撮った場合は「撮影fps」を合わせて選んでください（ピッチの計算に使います）。</li>
     </ul>
-    <p class="privacy">数値は2D映像からの推定で、角度にはおよそ5°の誤差があります。目安は「判定の参考」として使い、自分の前回との比較を主軸にしてください。</p>
+    <p class="privacy">数値は2D映像からの推定で、角度にはおよそ5°の誤差があります。スプリントの目安は「判定の参考」として使い、キックは目安を出さず前回との変化を主軸にしてください。</p>
   </section>
 </main>
 <video id="src" muted playsinline></video>

@@ -3,29 +3,42 @@
  *
  * 流れ: 動画読み込み → 骨格推定（pose.js） → 計測行（metrics.js）
  *       → 動作区間・方向確定 → 分析（analysis.js） → 描画（render.js）
+ *
+ * 動画ドロップは種目共通: スプリント／キックを切り替えても
+ * ドロップゾーンは切り替わらず、選択した動画も残る。
+ * キックだけの設定（撮影角度・身長・蹴る足）とボール位置の確認は、
+ * ドロップゾーンとは別に追加で表示する。
  * ===================================================================== */
-import { APP, SPRINT, SHOOT, parseModeParam } from './config.js';
+import { APP, KICK, parseModeParam } from './config.js';
 import { loadLandmarker, loadVideoFile, processVideo, captureFrame } from './pose.js';
 import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js';
-import { movingSegments, analyzeSprint, analyzeShoot } from './analysis.js';
+import { movingSegments, analyzeSprint, analyzeKick, appendHistory, previousSameSide } from './analysis.js';
+import { detectBall, BALL_CONF_OK } from './ball.js';
 import { renderSummary, renderNotes, renderEvents, SkeletonPlayer, rowsToCsv } from './render.js';
 import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js';
 
 const $ = (id) => document.getElementById(id);
 const video = $('src');
 const SAMPLE_FPS = Math.round(1 / APP.sampleStepSec);
+const HISTORY_KEY = 'pose-web-kick-history-v1';
+const HEIGHT_KEY = 'pose-web-height-cm';
 
-/* 種目別リンク: ?mode=sprint|shoot で初期種目を指定できる。
- * 種目を切り替えるとURLも追随する（history.replaceState、再読み込みなし）
- * ので、アドレスバーをそのまま共有できる。 */
+/* 種目別リンク: ?mode=sprint|kick で初期種目を指定できる（旧 ?mode=shoot もキック）。
+ * 種目を切り替えるとURLも追随する（history.replaceState、再読み込みなし）。 */
 let mode = parseModeParam(window.location.search);
+let angle = 'side';
 let cancelled = false;
 let player = null;
 let lastRows = null;
 let objectUrl = null;
+let selectedFile = null;    // 選択中の動画（種目を切り替えても残る）
+let videoLoaded = false;
+let ballPos = null;         // {x,y,r,source} 正規化座標。タップが常に優先
+let ballFrameImg = null;
 let lastExport = null;      // { data, result } 動画ダウンロード用
 let exportCancelled = false;
 let exporting = false;
+let running = false;
 
 function setStatus(msg, isErr = false) {
   const el = $('status');
@@ -41,30 +54,53 @@ function setProgress(done, total, detected) {
 }
 function hideProgress() { $('progress-wrap').style.display = 'none'; }
 
+function refreshRunUi() {
+  const show = !!selectedFile && !running;
+  $('run-btn').classList.toggle('hidden', !show);
+  $('run-btn').textContent = mode === 'kick' ? 'キックを解析する' : 'スプリントを解析する';
+  $('run-note').textContent = selectedFile
+    ? `選択中の動画：${selectedFile.name}（種目を切り替えても残ります）`
+    : '';
+}
+
 function setMode(m, updateUrl = true) {
   mode = m;
   $('mode-sprint').classList.toggle('active', m === 'sprint');
-  $('mode-shoot').classList.toggle('active', m === 'shoot');
+  $('mode-kick').classList.toggle('active', m === 'kick');
   $('mode-sprint').setAttribute('aria-pressed', String(m === 'sprint'));
-  $('mode-shoot').setAttribute('aria-pressed', String(m === 'shoot'));
-  // シュートは準備中（v0.1.1ではスプリントのみ）。解析コードは残し、UIからは到達できない。
-  const shootSoon = m === 'shoot';
-  $('upload-area').classList.toggle('hidden', shootSoon);
-  $('shoot-soon').classList.toggle('hidden', !shootSoon);
-  $('fps-label').classList.toggle('hidden', shootSoon);
-  if (shootSoon) {
-    $('result-card').classList.add('hidden');
-    $('skel-card').classList.add('hidden');
-    $('events-card').classList.add('hidden');
-  }
+  $('mode-kick').setAttribute('aria-pressed', String(m === 'kick'));
+  // ドロップゾーンは共通のまま。キック設定だけを追加表示する。
+  $('kick-settings').classList.toggle('hidden', m !== 'kick');
+  if (m !== 'kick') $('ball-panel').classList.add('hidden');
+  document.title = m === 'kick' ? 'フォーム分析 | キック' : 'フォーム分析 | スプリント';
   if (updateUrl) {
     const url = new URL(window.location.href);
     url.searchParams.set('mode', m);
     window.history.replaceState(null, '', url);
   }
+  refreshRunUi();
+  // キックに切り替えて動画が選択済みなら、ボール位置の確認を出す
+  if (m === 'kick' && selectedFile && videoLoaded && !running) prepareBallPanel();
 }
 $('mode-sprint').addEventListener('click', () => setMode('sprint'));
-$('mode-shoot').addEventListener('click', () => setMode('shoot'));
+$('mode-kick').addEventListener('click', () => setMode('kick'));
+
+document.querySelectorAll('.angle-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    angle = btn.dataset.angle;
+    document.querySelectorAll('.angle-btn').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+      b.setAttribute('aria-pressed', String(b === btn));
+    });
+  });
+});
+try {
+  const savedHeight = localStorage.getItem(HEIGHT_KEY);
+  if (savedHeight) $('height-input').value = savedHeight;
+} catch (e) { /* 保存できない環境では無視 */ }
+$('height-input').addEventListener('change', () => {
+  try { localStorage.setItem(HEIGHT_KEY, $('height-input').value); } catch (e) { /* ignore */ }
+});
 
 const drop = $('drop');
 const fileInput = $('file');
@@ -78,10 +114,10 @@ drop.addEventListener('drop', (e) => {
   e.preventDefault();
   drop.classList.remove('over');
   const f = e.dataTransfer.files && e.dataTransfer.files[0];
-  if (f) run(f);
+  if (f) onFile(f);
 });
 fileInput.addEventListener('change', () => {
-  if (fileInput.files[0]) run(fileInput.files[0]);
+  if (fileInput.files[0]) onFile(fileInput.files[0]);
   fileInput.value = '';
 });
 $('cancel').addEventListener('click', () => { cancelled = true; });
@@ -95,8 +131,123 @@ $('again-btn').addEventListener('click', () => {
   setStatus('');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 });
-/* Blob をファイルとしてダウンロードさせる。
- * a.download のファイル名を確実に効かせるため、要素をDOMに入れてからクリックする。 */
+$('run-btn').addEventListener('click', () => {
+  if (!selectedFile || running) return;
+  if (mode === 'kick') prepareBallPanel();
+  else runAnalysis();
+});
+
+async function onFile(file) {
+  selectedFile = file;
+  ballPos = null;
+  videoLoaded = false;
+  const sel = $('selected-file');
+  sel.textContent = `選択中：${file.name}`;
+  sel.classList.remove('hidden');
+  refreshRunUi();
+  try {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = await loadVideoFile(video, file);
+    videoLoaded = true;
+  } catch (e) {
+    setStatus((e && e.message) || '動画を読み込めませんでした。', true);
+    return;
+  }
+  if (mode === 'kick') prepareBallPanel();
+  else runAnalysis();
+}
+
+/* ---------- ボール位置の確認（キックのみ） ---------- */
+async function prepareBallPanel() {
+  if (!videoLoaded || running) return;
+  $('ball-panel').classList.remove('hidden');
+  const frac = parseInt($('ball-frame').value, 10) / 100;
+  await showBallFrame(frac, true);
+  $('ball-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+async function showBallFrame(frac, autoDetect) {
+  const t = Math.max(0, Math.min(video.duration - 0.001, video.duration * frac));
+  ballFrameImg = await captureFrame(video, t);
+  const canvas = $('ball-canvas');
+  canvas.width = ballFrameImg.width;
+  canvas.height = ballFrameImg.height;
+  if (autoDetect && (!ballPos || ballPos.source !== 'tap')) {
+    const ctx = ballFrameImg.getContext('2d');
+    const img = ctx.getImageData(0, 0, ballFrameImg.width, ballFrameImg.height);
+    const found = detectBall(img);
+    if (found && found.confidence >= BALL_CONF_OK) {
+      ballPos = { ...found, source: 'auto' };
+      $('ball-status').textContent = 'ボールを自動で見つけました。位置が合っていれば「この位置で解析する」を押してください。違う場合はボールをタップしてください。';
+    } else if (found) {
+      ballPos = { ...found, source: 'auto-low' };
+      $('ball-status').textContent = 'ボールの候補が曖昧です。丸の位置が合っていればそのまま解析へ、違う場合はボールをタップしてください。';
+    } else {
+      ballPos = null;
+      $('ball-status').textContent = 'ボールを見つけられませんでした。画面のボールをタップしてください。';
+    }
+  }
+  drawBallCanvas();
+}
+
+function drawBallCanvas() {
+  if (!ballFrameImg) return;
+  const canvas = $('ball-canvas');
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(ballFrameImg, 0, 0);
+  if (ballPos) {
+    const x = ballPos.x * canvas.width, y = ballPos.y * canvas.height;
+    const r = Math.max(14, (ballPos.r || 0.03) * canvas.width);
+    ctx.strokeStyle = '#F5C400';
+    ctx.lineWidth = Math.max(3, canvas.width / 320);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#F5C400';
+    ctx.beginPath(); ctx.arc(x, y, Math.max(3, canvas.width / 320), 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+$('ball-canvas').addEventListener('click', (e) => {
+  const canvas = $('ball-canvas');
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left) / rect.width;
+  const y = (e.clientY - rect.top) / rect.height;
+  ballPos = { x, y, r: ballPos ? ballPos.r : 0.03, source: 'tap' };
+  $('ball-status').textContent = 'ボール位置を指定しました。「この位置で解析する」を押してください。';
+  drawBallCanvas();
+});
+$('ball-frame').addEventListener('input', () => {
+  showBallFrame(parseInt($('ball-frame').value, 10) / 100, false);
+});
+$('ball-confirm').addEventListener('click', () => {
+  if (!ballPos) {
+    $('ball-status').textContent = 'まずボールをタップするか、「ボール位置なしで解析する」を選んでください。';
+    return;
+  }
+  $('ball-panel').classList.add('hidden');
+  runAnalysis();
+});
+$('ball-skip').addEventListener('click', () => {
+  ballPos = null;
+  $('ball-panel').classList.add('hidden');
+  runAnalysis();
+});
+
+/* ---------- 履歴（キックの前回比） ---------- */
+function loadHistory() {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function saveHistory(list) {
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list)); } catch (e) { /* ignore */ }
+}
+function fileKeyOf(file) {
+  return file ? `${file.name}:${file.size}:${file.lastModified || 0}` : null;
+}
+
+/* Blob をファイルとしてダウンロードさせる。 */
 function downloadBlob(blob, filename) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -172,19 +323,24 @@ $('dl-realtime').addEventListener('click', () => runExport('realtime'));
 $('dl-event').addEventListener('click', () => runExport('event'));
 $('dl-cancel').addEventListener('click', () => { exportCancelled = true; });
 
-async function run(file) {
-  if (mode === 'shoot') return; // シュートは準備中（UIから到達しない保険）
+async function runAnalysis() {
+  if (!selectedFile || running) return;
+  running = true;
   cancelled = false;
   lastExport = null;
   setDlStatus('');
   hideDlProgress();
   setStatus('');
+  refreshRunUi();
   $('result-card').classList.add('hidden');
   $('skel-card').classList.add('hidden');
   $('events-card').classList.add('hidden');
   try {
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    objectUrl = await loadVideoFile(video, file);
+    if (!videoLoaded) {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = await loadVideoFile(video, selectedFile);
+      videoLoaded = true;
+    }
     const landmarker = await loadLandmarker((s) => setStatus(s));
     setStatus('骨格推定を実行しています…');
     const { frames, width, height, detected } = await processVideo(video, landmarker, {
@@ -196,7 +352,8 @@ async function run(file) {
     if (!detected) {
       throw new Error('人物を検出できませんでした。撮影を近づけるか、別の動画で試してください。');
     }
-    const fpsReal = parseInt($('fps-select').value, 10) || 30;
+    const fpsChecked = document.querySelector('input[name="fps"]:checked');
+    const fpsReal = fpsChecked ? (parseInt(fpsChecked.value, 10) || 30) : 30;
 
     // 方向確定: 仮方向で計測 → 動作区間 → 本方向。変わったら計測し直す
     let direction = directionFromHipFull(frames);
@@ -210,13 +367,53 @@ async function run(file) {
     }
     lastRows = rows;
 
-    if (!segments.length) {
-      throw new Error('動いている部分が見つかりませんでした。走りやシュートの動きが入った範囲を切り取ってアップロードしてください。');
+    let result;
+    if (mode === 'sprint') {
+      if (!segments.length) {
+        throw new Error('動いている部分が見つかりませんでした。走りの動きが入った範囲を切り取ってアップロードしてください。');
+      }
+      result = analyzeSprint(rows, segments, direction, SAMPLE_FPS, fpsReal);
+      result.modeLabel = 'スプリント';
+    } else {
+      const heightVal = parseFloat($('height-input').value);
+      const heightProvided = isFinite(heightVal) && heightVal >= 100 && heightVal <= 220;
+      const history = loadHistory();
+      const fk = fileKeyOf(selectedFile);
+      // 前回比は同じ側の前回記録と比べる（側は解析後に確定するため、両側分を渡す）
+      result = analyzeKick(rows, SAMPLE_FPS, fpsReal, {
+        segments, direction, angle,
+        heightCm: heightProvided ? heightVal : KICK.speed.defaultHeightCm,
+        heightProvided,
+        ball: ballPos ? { x: ballPos.x, y: ballPos.y, r: ballPos.r } : null,
+        ballSource: ballPos ? ballPos.source : null,
+        videoW: width, videoH: height,
+        sideOverride: $('side-select').value || null,
+        prevEntry: null,
+      });
+      // 側が確定したので、同じ側の前回記録で前回比を付け直す
+      const prev = previousSameSide(history, result.historyEntry.side, fk);
+      if (prev) {
+        result = analyzeKick(rows, SAMPLE_FPS, fpsReal, {
+          segments, direction, angle,
+          heightCm: heightProvided ? heightVal : KICK.speed.defaultHeightCm,
+          heightProvided,
+          ball: ballPos ? { x: ballPos.x, y: ballPos.y, r: ballPos.r } : null,
+          ballSource: ballPos ? ballPos.source : null,
+          videoW: width, videoH: height,
+          sideOverride: $('side-select').value || null,
+          prevEntry: prev,
+        });
+      }
+      // 履歴に保存（同じ動画の再解析は置き換える）
+      saveHistory(appendHistory(history, {
+        date: new Date().toISOString(),
+        fileKey: fk,
+        side: result.historyEntry.side,
+        angle: result.historyEntry.angle,
+        metrics: result.historyEntry.metrics,
+      }));
+      segments = result.segments;
     }
-
-    const result = mode === 'sprint'
-      ? analyzeSprint(rows, segments, direction, SAMPLE_FPS, fpsReal)
-      : analyzeShoot(rows, SAMPLE_FPS, fpsReal, segments);
 
     // 結果描画
     renderSummary($('summary'), result, mode);
@@ -225,7 +422,6 @@ async function run(file) {
     $('result-card').classList.remove('hidden');
 
     player = new SkeletonPlayer($('skel-canvas'), frames, direction, width, height);
-    // 初期表示は分析範囲の開始位置（スクラブで全体も見られる）
     player.pos = segments.length ? Math.max(segments[0][0], player.firstDetected) : player.firstDetected;
     player.draw(player.pos);
     $('skel-scrub').value = Math.round(player.pos / Math.max(1, player.total - 1) * 100);
@@ -240,7 +436,6 @@ async function run(file) {
       return { img, lmFull: fullLandmarks(fr, width, height) };
     });
 
-    // 動画ダウンロード用データを用意する
     lastExport = {
       data: prepareExportData({
         frames, rows, segments, width, height,
@@ -256,6 +451,9 @@ async function run(file) {
     hideProgress();
     if (e && e.message === 'CANCELLED') setStatus('中止しました。');
     else setStatus((e && e.message) || 'エラーが発生しました。', true);
+  } finally {
+    running = false;
+    refreshRunUi();
   }
 }
 

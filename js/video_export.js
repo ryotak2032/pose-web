@@ -43,10 +43,10 @@ export function isExportSupported() {
 }
 
 /* ---------- ファイル名 ---------- */
-export function makeFilename(kind, ext, date) {
+export function makeFilename(kind, ext, date, modeLabel = 'スプリント') {
   const p = (n) => String(n).padStart(2, '0');
   const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}_${p(date.getHours())}${p(date.getMinutes())}`;
-  return `スプリント_${kind === 'event' ? 'イベント' : '等速'}_${stamp}.${ext}`;
+  return `${modeLabel}_${kind === 'event' ? 'イベント' : '等速'}_${stamp}.${ext}`;
 }
 
 /* ---------- タイムライン計画（純粋関数） ---------- */
@@ -122,8 +122,8 @@ export function timelineAt(timeline, outT) {
 /* ---------- 場面コメントの分類（いい点 / 悪い点 / 改善点） ---------- */
 /* 場面コメントは「事実。合図」の形。事実部をキーワードで分け、
  * 悪い点の合図部を改善点として集める。文言は analysis.js の生成文に合わせる。 */
-const BAD_RE = /不足|寝ている|すぎ|弱い|体の前|体の後ろ|前傾が強い|伸びている|遅れている|腕が早い/;
-const GOOD_RE = /目安内|できている|立っている|適正|真下付近|連動あり|効いている|蹴り切れている|ほぼ同時/;
+const BAD_RE = /不足|寝ている|すぎ|弱い|体の前|体の後ろ|前傾が強い|伸びている|遅れている|腕が早い|前に倒れている|手前|離れている|曲がったまま|負けている|先に伸び|先に動い|途切れ|踏み込みが遅い/;
+const GOOD_RE = /目安内|できている|立っている|適正|真下付近|連動あり|効いている|蹴り切れている|ほぼ同時|ブレーキ|真横に置けている|加速して踏み込めている|伸びて当たっている|重い|綺麗/;
 
 export function classifyEventLines(lines) {
   const good = [], bad = [], cues = [];
@@ -144,12 +144,15 @@ export function classifyEventLines(lines) {
   return { good: good.slice(0, 3), bad: bad.slice(0, 3), cues: cues.slice(0, 2) };
 }
 
-export function buildPanelGroups(ev) {
+export function buildPanelGroups(ev, modeLabel = 'スプリント') {
   const { good, bad, cues } = classifyEventLines(ev.lines);
+  const maintainCue = modeLabel === 'キック'
+    ? '最後の一歩とブレーキを毎回同じに'
+    : 'この形を速い走りでも再現する';
   const groups = [
     { label: 'いい点', color: '#2E9E57', lines: good },
     { label: '悪い点', color: '#D93A2B', lines: bad },
-    { label: '改善点', color: '#0B57D0', lines: cues.length ? cues : (bad.length ? [] : ['この形を速い走りでも再現する']) },
+    { label: '改善点', color: '#0B57D0', lines: cues.length ? cues : (bad.length ? [] : [maintainCue]) },
   ];
   return groups.filter((g) => g.lines.length);
 }
@@ -256,7 +259,7 @@ function makeDrawAt(kind, ctx, video, data, result, timeline) {
         for (const k of LM_NAMES) if (pts[k]) mapped[k] = [fr.x + pts[k][0] * fr.w, fr.y + pts[k][1] * fr.h];
         drawSkeletonFrame(ctx, mapped, { scale: H / 720 });
       }
-      drawPillLabel(ctx, 20, 20, `スプリント　${outT.toFixed(1)}秒`, false);
+      drawPillLabel(ctx, 20, 20, `${result.modeLabel || 'スプリント'}　${outT.toFixed(1)}秒`, false);
     };
   }
   const leftW = W - VE.panelW;
@@ -290,12 +293,12 @@ function makeDrawAt(kind, ctx, video, data, result, timeline) {
       drawEventPanel(ctx, {
         x: leftW, y: 0, w: VE.panelW, h: H, mode: 'freeze',
         title: ev.label, sub: `${ev.timeS.toFixed(1)}秒の場面`,
-        table: tableOf(ev), groups: buildPanelGroups(ev),
+        table: tableOf(ev), groups: buildPanelGroups(ev, result.modeLabel || 'スプリント'),
       });
     } else {
       drawEventPanel(ctx, {
         x: leftW, y: 0, w: VE.panelW, h: H, mode: 'play',
-        title: 'スプリント', sub: '再生中',
+        title: result.modeLabel || 'スプリント', sub: '再生中',
         nextText: step.next ? `次：${step.next.label}` : 'この区間は終わりです',
         progress: timeline.total ? outT / timeline.total : 0,
       });
@@ -536,7 +539,7 @@ export async function exportVideo({ kind, video, data, result, onProgress, isCan
   const drawAt = makeDrawAt(kind, ctx, video, data, result, timeline);
   const done = (blob, ext) => ({
     blob, mime: ext === 'mp4' ? 'video/mp4' : 'video/webm', ext,
-    filename: makeFilename(kind, ext, new Date()),
+    filename: makeFilename(kind, ext, new Date(), result.modeLabel || 'スプリント'),
     durationSec: timeline.total,
     eventCount: timeline.included ? timeline.included.length : 0,
   });

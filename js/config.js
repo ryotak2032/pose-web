@@ -13,11 +13,12 @@
  * 目安レンジの出典:
  *   - スプリント: 文献値 + トップ選手（桐生祥秀・伊東純也ら）の実測
  *     （pose-tool/docs/基準値.md）。流し（中速）基準。
- *   - シュート: 暫定値。専門家のレビュー後に差し替える前提。
+ *   - キック: 目安は原則出さず前回との変化を主役にする（仕様v2.1）。
+ *     課題のしきい値・ドリル・意識ポイントは暫定で、専門家確認後に差し替える。
  * ===================================================================== */
 
 export const APP = {
-  version: '0.1.4',
+  version: '0.2.0',
   // 動画のサンプリング間隔（秒）。1/30 = 30fps相当でフレームを取り込む
   sampleStepSec: 1 / 30,
   // 判定の許容誤差（°）。目安からこの範囲内なら「目安内」として扱う
@@ -206,23 +207,48 @@ export const SPRINT = {
 };
 
 /* ---------------------------------------------------------------------
- * シュート（目安はすべて暫定。専門家レビュー後に差し替える）
+ * キック（v0.2.0〜。基本のインステップ・静止ボールのみ）
+ * 仕様: キック分析仕様案_20261211.md v2.1（2026-12-12 ユーザー決定）
+ *  - 意図・結果は記録せず、フォームの質だけを見る
+ *  - 主指標は最後の一歩の速さと軸足のすね角度（ブレーキ）
+ *  - 目安は原則出さず、前回との変化を主役にする
+ *  - 課題表は「NG集＋暫定表」。ドリル・意識ポイントは暫定
  * ------------------------------------------------------------------- */
-export const SHOOT = {
-  id: 'shoot',
-  label: 'シュート',
-  cue: '軸足をボールの横に、振り抜く',
-  provisional: true, // 目安が暫定であることを画面に明示する
-  deferred: true,    // v0.1.1では準備中表示。解析コードと課題定義は後日の実装用に残す
-  ranges: {
-    supportKneeContact: [130, 160], // 軸足膝（接地時）
-    supportSink: [0, 15],           // 軸足の沈み込み量（°）
-    backswingHip: [140, 175],       // バックスイング股関節（小さいほど引きが大きい）
-    backswingKneeMin: [60, 110],    // バックスイング膝の畳み（最小膝角度）
-    impactKnee: [150, 175],         // インパクト時膝
-    impactAnkle: [110, 150],        // インパクト時足首
-    trunk: [0, 15],                 // 体幹前傾
-    followThigh: [40, 90],          // フォロースルー腿上げ
+export const KICK = {
+  id: 'kick',
+  label: 'キック',
+  cue: '最後の一歩で加速し、軸足でブレーキをかける',
+  provisional: true, // 課題・ドリル・意識ポイントが暫定であることを画面に明示する
+  // 撮影角度と判定の出し分け（仕様§3）。
+  // 2=判定する / 1=参考として出す / 0=表示のみ（判定保留） / -1=出さない
+  angles: [
+    { id: 'side', label: '真横' },
+    { id: 'diag', label: '斜め後ろ' },
+    { id: 'rear', label: '真後ろ' },
+  ],
+  gating: {
+    lastStepSpeed:   { side: 2, diag: 1, rear: 0 },
+    supportShin:     { side: 2, diag: 1, rear: -1 },
+    supportAP:       { side: 2, diag: 1, rear: -1 },
+    supportLat:      { side: -1, diag: 1, rear: 2 },
+    backswing:       { side: 2, diag: 1, rear: -1 },
+    impactKnee:      { side: 2, diag: 0, rear: -1 },
+    impactAnkle:     { side: 2, diag: 1, rear: 0 },
+    pelvisTilt:      { side: 0, diag: 1, rear: 2 },
+    estSpeed:        { side: 2, diag: -1, rear: -1 },
+    trunk:           { side: 2, diag: 1, rear: 0 },
+    supportKnee:     { side: 2, diag: 1, rear: 0 },
+    supportSink:     { side: 2, diag: 1, rear: 0 },
+    swingThrough:    { side: 1, diag: 1, rear: 2 },
+    chain:           { side: 2, diag: 1, rear: 0 },
+  },
+  // 推定キック速度: 足の速さ × 換算係数（中心1.3、実務帯1.25–1.40で幅提示。暫定）
+  speed: {
+    coefCenter: 1.3,
+    coefLow: 1.25,
+    coefHigh: 1.40,
+    defaultHeightCm: 170,
+    legRatioOfHeight: 0.48, // 股関節〜足首の長さ ≒ 身長×0.48（実寸換算用）
   },
   detect: {
     footSpeedProm: 0.8,    // 足部速度ピークの最小突出量（脚長/秒）
@@ -231,62 +257,100 @@ export const SHOOT = {
     impactMergeSec: 1.2,   // この間隔以内の候補は速い方だけ残す
     backswingWindowSec: 0.7, // インパクト前、バックスイング最大を探す範囲
     backswingEndSec: 0.03,
-    followWindowSec: 0.7,  // インパクト後、フォロースルーを探す範囲
     supportWindowSec: 1.0, // 軸足接地を探す範囲（バックスイング前）
+    stepWindowSec: 0.9,    // 最後の一歩（踏み出し）を探す範囲（軸足接地前）
     groundBand: 0.012,     // 軸足接地: 地面レベル近傍の許容幅
     groundBand2: 0.02,
     groundRatio: 0.8,      // プラトー判定: 近傍が続く割合
     kneeBackWindowSec: 0.1, // バックスイング膝の畳みを探す範囲
     maxTrialsShown: 4,     // イベント表示する試行数の上限
   },
-  notesText: {
-    improve: '軸足をボールの横に置き、膝の伸展をインパクトに合わせる（暫定）',
+  // 課題判定のしきい値（暫定。目安として画面には出さず、課題提示の内部判定のみ）
+  issue: {
+    lastStepSlowMs: 2.0,     // 最後の一歩の速さがこれ未満で課題候補（暫定）
+    shinForwardDeg: 0,       // 軸足のすねがこれ未満（前に倒れている）で課題（方向性）
+    supportBehindCm: -10,    // 軸足がボールよりこれより後ろで課題（方向性）
+    supportLatFarCm: 45,     // 軸足の横距離がこれ超で課題候補（暫定）
+    impactKneeBentDeg: 145,  // インパクト時膝がこれ未満で課題候補（暫定）
+    impactAnkleSoftDeg: 130, // インパクト時足首がこれ未満で課題候補（暫定）
   },
-  // シュートの課題3層提示（すべて暫定。専門家レビュー後に差し替える）
+  // やらないこと（本のNG集。提案文ではこれらを勧める表現を避ける）
+  dontList: [
+    '膝下の振りを速くする意識',
+    '軸足を抜く意識',
+    'ボールを押し出す／擦り上げる意識',
+    '蹴った後に体ごと前に進む意識',
+    'フォロースルーを意識して作る',
+    '軸足をボールより後ろ（手前）に置く',
+  ],
+  // 課題→おすすめドリル→意識ポイント暫定表（仕様§8。すべて暫定）
   issues: [
     {
-      id: 'shoot_support_position', label: '軸足がボールから離れる',
+      id: 'kick_last_step_slow', label: '最後の一歩が遅い',
+      drill: '最後の一歩を速く踏み込む反復',
+      point: '最後の一歩で加速する',
+      guide: '長い助走ではなく、最後の一歩を速く踏み込む',
+      dont: '長い助走で勢いをつけようとする',
+      checkMetric: 'lastStepSpeed', checkCriterion: '最後の一歩の速さが前回より上がる',
+      checkText: '最後の一歩の速さが前回より上がっているか',
+    },
+    {
+      id: 'kick_support_shin_forward', label: '軸足のすねが前に倒れている（ブレーキが効いていない）',
+      drill: '軸足を大きく前に出して膝を伸ばして接地し、重心を後ろに残す反復',
+      point: 'すねを後ろに倒してブレーキをかける',
+      guide: '軸足を前に出して接地し、身体を後ろに残す',
+      dont: '軸足を抜く／蹴った後に体ごと前に進む',
+      checkMetric: 'supportShin', checkCriterion: '軸足のすね角度が前回より後ろ倒れになる',
+      checkText: '軸足接地時のすね角度が前回より後ろ倒れになっているか',
+    },
+    {
+      id: 'kick_support_position', label: '軸足がボールから離れる／後ろに置いてしまう',
       drill: '軸足位置にマーカーを置く反復',
       point: 'ボールの横に杭を打つ',
-      guide: '軸足をボールの横に置く',
-      checkMetric: 'supportKneeContact', checkCriterion: '軸足膝130–160°（暫定）',
-      checkText: '軸足膝（接地時）が130–160°に入っているか（暫定）',
+      guide: '軸足をボールの真横に置く',
+      dont: '軸足を後ろに置く／横に離してスペースを作る',
+      checkMetric: 'supportAP', checkCriterion: '軸足の前後位置がボールの横に近づく',
+      checkText: '軸足の前後・横距離が前回よりボールの横に近づいているか',
     },
     {
-      id: 'shoot_backswing_small', label: 'バックスイングが小さい',
-      drill: '振り幅を段階的に広げる素振り',
-      point: '弓を引く',
-      guide: '股関節を開いて引く',
-      checkMetric: 'backswingHip', checkCriterion: 'バックスイング股関節140–175°（暫定）',
-      checkText: 'バックスイング股関節が140–175°に入っているか（暫定）',
-    },
-    {
-      id: 'shoot_impact_knee_bent', label: 'インパクトで膝が曲がる',
-      drill: '壁当てで膝固定の反復',
+      id: 'kick_impact_soft', label: 'インパクトで膝・足首が曲がる（蹴り足が「軽い」）',
+      drill: '壁当てで膝・足首固定の反復',
       point: '足を棒にする',
-      guide: '膝を伸ばして当てる',
-      checkMetric: 'impactKnee', checkCriterion: 'インパクト時膝150–175°（暫定）',
-      checkText: 'インパクト時膝角度が150–175°に入っているか（暫定）',
+      guide: '膝と足首を固めて当てる',
+      dont: '膝下の振りを速くする',
+      checkMetric: 'impactKnee', checkCriterion: 'インパクト時膝・足首角度が前回より伸びる',
+      checkText: 'インパクト時膝角度・足首角度が前回より伸びているか',
+    },
+    {
+      id: 'kick_chain_broken', label: '力の伝わり方が途切れている（末端が先に動く）',
+      drill: '骨盤引き上げの練習（体を横に倒さず、脚を開かず、膝を曲げずに足裏を地面から大きく離す）',
+      point: '中心から順に止める',
+      guide: '股関節→膝→足の順に加速を伝える',
+      dont: '膝下の振りを速くする／押し出す・擦り上げる',
+      checkMetric: 'chainOrder', checkCriterion: '力の伝わる順序が股関節→膝→足になる',
+      checkText: '力の伝わる順序（股関節→膝→足）がそろっているか',
     },
   ],
   maintain: {
-    id: 'shoot_maintain', label: '大きな逸脱なし',
-    drill: '今の振りを継続',
-    point: '今の形を再現する',
-    guide: '軸足をボールの横に、振り抜く',
-    checkMetric: 'impactKnee', checkCriterion: '目安内を維持（暫定）',
-    checkText: '主要な数値が目安内を維持できているか（暫定）',
+    id: 'kick_maintain', label: '大きな崩れなし',
+    drill: '今のキックを反復し、再現性を高める',
+    point: '最後の一歩とブレーキを毎回同じに',
+    guide: '軸足をボールの真横に置き、すねを後ろに倒す',
+    dont: 'フォロースルーを意識して作る',
+    checkMetric: 'lastStepSpeed', checkCriterion: '主指標のばらつきが減る',
+    checkText: '最後の一歩の速さと軸足のすね角度のばらつきが前回より減っているか',
   },
 };
 
 /* 種目一覧（将来ここに trap / cod を追加する） */
-export const MODES = [SPRINT, SHOOT];
+export const MODES = [SPRINT, KICK];
 
 /* 種目別リンクの解釈: ?mode=<種目id>。不正・未指定は先頭の種目（スプリント）。
  * 種目を追加すれば、そのまま ?mode=<新しいid> でリンクできる。 */
 export function parseModeParam(search) {
   try {
     const m = new URLSearchParams(search || '').get('mode');
+    if (m === 'shoot') return 'kick'; // 旧リンク互換（シュート→キックに改名）
     return MODES.some((x) => x.id === m) ? m : MODES[0].id;
   } catch (e) {
     return MODES[0].id;

@@ -3,7 +3,8 @@
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex } from '../js/metrics.js';
 import { parseModeParam } from '../js/config.js';
-import { movingSegments, analyzeSprint, analyzeShoot, holdJudgment, pairSyncLags, syncLagLine } from '../js/analysis.js';
+import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart } from '../js/analysis.js';
+import { detectBall } from '../js/ball.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt } from '../js/video_export.js';
 import { fitRect } from '../js/render.js';
 
@@ -117,8 +118,8 @@ function gaitFrames(n = 180, mirror = false) {
   ok(near(rows[7].left_thigh_lift_deg, 55, 68), 'mirrored thigh lift still forward-positive', String(rows[7].left_thigh_lift_deg));
 }
 
-/* ============ シュート合成キック ============ */
-console.log('[shoot] synthetic kick');
+/* ============ キック合成キック ============ */
+console.log('[kick] synthetic kick');
 function kickFrames(n = 90) {
   const frames = [];
   const theta = (i) => {
@@ -163,26 +164,52 @@ function kickFrames(n = 90) {
   const frames = kickFrames();
   const rows = buildRows(frames, 1);
   const segs = movingSegments(rows, 30);
-  ok(segs.length >= 1, 'shoot motion segment found', JSON.stringify(segs));
-  const res = analyzeShoot(rows, 30, 30, segs);
-  ok(res.trials.length >= 1, 'shoot trial detected', 'trials=' + res.trials.length);
+  ok(segs.length >= 1, 'kick motion segment found', JSON.stringify(segs));
+  const res = analyzeKick(rows, 30, 30, { segments: segs, direction: 1, angle: 'side', heightCm: 170, heightProvided: true, videoW: 1000, videoH: 1000 });
+  ok(res.trials.length >= 1, 'kick trial detected', 'trials=' + res.trials.length);
   const t = res.trials[0];
   ok(t.kick === 'right', 'kick side = right', t.kick);
-  ok(t.contact < t.backswing && t.backswing < t.impact && t.impact <= t.follow,
-    'event order contact<backswing<impact<=follow',
-    `${t.contact},${t.backswing},${t.impact},${t.follow}`);
+  ok(t.step <= t.contact && t.contact <= t.backswing && t.backswing < t.impact,
+    'event order step<=contact<=backswing<impact',
+    `${t.step},${t.contact},${t.backswing},${t.impact}`);
   ok(near(t.impact, 46, 58), 'impact near frame 52', String(t.impact));
   ok(t.footSpeedPeak > 2, 'foot speed peak > 2 leg/s', String(t.footSpeedPeak));
-  ok(res.events.length === 4, '4 events for 1 trial', String(res.events.length));
-  ok(res.events.every((e) => e.lines.length >= 1), 'shoot events have comments');
-  ok(res.summaryRows.length > 0, 'shoot summary rows exist');
+  ok(res.events.length === 4, '4 events for 1 trial (no follow-through)', String(res.events.length));
+  ok(res.events.map((e) => e.label).join(',').includes('最後の一歩'), 'last-step event present');
+  ok(!res.events.some((e) => e.label.includes('フォロー')), 'no follow-through event');
+  ok(res.events.every((e) => e.lines.length >= 1), 'kick events have comments');
+  ok(res.summaryRows.length > 0, 'kick summary rows exist');
+  ok(res.summaryRows.every((r) => !('range' in r)), 'kick summary has no guide ranges');
   ok(near(t.metrics.impactKnee, 150, 180), 'impact knee ~165', String(t.metrics.impactKnee));
-  ok(res.guidance && res.guidance.top && res.guidance.provisional === true, 'shoot guidance present (provisional)');
-  ok(res.cue.startsWith('意識ポイント：'), 'shoot cue shows 意識ポイント', res.cue);
-  const supAtContact = res.metricFn(t.contact, '軸足接地（左軸）').find((r) => r[0] === '軸足膝');
-  ok(supAtContact[3] === 130, 'shoot support knee range at contact event');
-  const supAtImpact = res.metricFn(t.impact, 'インパクト（推定・右蹴り）').find((r) => r[0] === '軸足膝');
-  ok(supAtImpact[3] === null, 'shoot support knee has no range at impact');
+  ok(res.guidance && res.guidance.top && res.guidance.provisional === true, 'kick guidance present (provisional)');
+  ok(res.guidance.dontList && res.guidance.dontList.length >= 5, 'kick guidance has やらないこと list');
+  ok(res.cue.startsWith('意識ポイント：'), 'kick cue shows 意識ポイント', res.cue);
+  ok(res.kick && res.kick.estBall && res.kick.estBall.center > 0, 'estimated ball speed on side view', JSON.stringify(res.kick && res.kick.estBall));
+  ok(res.kick.chain && res.kick.chain.judgment.length > 0, 'chain judgment present', res.kick.chain && res.kick.chain.judgment);
+  ok(res.modeLabel === 'キック', 'modeLabel is キック');
+  const table = res.metricFn(t.contact, '軸足接地（左軸）');
+  ok(table.length === 6 && table[0].label === '軸足のすね', 'kick metricFn rows (object form)');
+  ok(table.every((r) => r.rangeText === '変化で見る'), 'kick event table shows no guide range');
+  // ボール位置なし: 軸足位置は判定保留、他は出る
+  const apRow = res.summaryRows.find((r) => r.key === 'supportAP');
+  ok(apRow.holdText && apRow.holdText.includes('ボール位置不明'), 'support AP held without ball', apRow.holdText);
+  // ボール位置あり（タップ相当）: 前後距離が出る
+  const resB = analyzeKick(rows, 30, 30, { segments: segs, direction: 1, angle: 'side', heightCm: 170, heightProvided: true, videoW: 1000, videoH: 1000, ball: { x: 0.50, y: 0.85, r: 0.03 }, ballSource: 'tap' });
+  const apRowB = resB.summaryRows.find((r) => r.key === 'supportAP');
+  ok(apRowB.value !== null && !apRowB.holdText, 'support AP measured with ball', JSON.stringify(apRowB));
+  // 真後ろ: 速度とすねは判定不可、横距離は判定対象
+  const resR = analyzeKick(rows, 30, 30, { segments: segs, direction: 1, angle: 'rear', heightCm: 170, videoW: 1000, videoH: 1000, ball: { x: 0.50, y: 0.85, r: 0.03 }, ballSource: 'tap' });
+  ok(resR.kick.estBall === null, 'no estimated speed from rear view');
+  const shinRowR = resR.summaryRows.find((r) => r.key === 'supportShin');
+  ok(shinRowR.holdText === 'この角度では判定できません', 'shin not judged from rear', shinRowR.holdText);
+  const latRowR = resR.summaryRows.find((r) => r.key === 'supportLat');
+  ok(latRowR.value !== null && latRowR.level === 2, 'lateral distance judged from rear', JSON.stringify(latRowR));
+  // 前回比: 同じ側の前回記録との差
+  const prev = { date: '2026-12-01T00:00:00.000Z', side: 'right', metrics: { ...res.historyEntry.metrics, lastStepSpeed: (res.historyEntry.metrics.lastStepSpeed || 0) - 0.5 } };
+  const resP = analyzeKick(rows, 30, 30, { segments: segs, direction: 1, angle: 'side', heightCm: 170, videoW: 1000, videoH: 1000, prevEntry: prev });
+  const lsRow = resP.summaryRows.find((r) => r.key === 'lastStepSpeed');
+  ok(near(lsRow.diff, 0.5, 0.5), 'previous diff +0.5 m/s', String(lsRow.diff));
+  ok(resP.kick.hasPrev === true, 'hasPrev flag set');
 }
 
 /* ============ v0.1.1: 人物探索クロップ ============ */
@@ -319,11 +346,12 @@ function motionFrames() {
 /* ============ v0.1.1: 種目別リンク ============ */
 console.log('[link] mode deep link');
 {
-  ok(parseModeParam('?mode=shoot') === 'shoot', '?mode=shoot selects shoot');
+  ok(parseModeParam('?mode=kick') === 'kick', '?mode=kick selects kick');
+  ok(parseModeParam('?mode=shoot') === 'kick', 'legacy ?mode=shoot selects kick');
   ok(parseModeParam('?mode=sprint') === 'sprint', '?mode=sprint selects sprint');
   ok(parseModeParam('') === 'sprint', 'missing mode defaults to sprint');
   ok(parseModeParam('?mode=unknown') === 'sprint', 'invalid mode defaults to sprint');
-  ok(parseModeParam('?foo=1&mode=shoot') === 'shoot', 'mode found among other params');
+  ok(parseModeParam('?foo=1&mode=kick') === 'kick', 'mode found among other params');
 }
 
 /* ============ 動画書き出し（タイムライン計画） ============ */
@@ -435,6 +463,8 @@ console.log('[video] comments / mime / filename');
   const d = new Date(2026, 11, 11, 19, 5);
   ok(makeFilename('realtime', 'mp4', d) === 'スプリント_等速_20261211_1905.mp4', 'filename realtime', makeFilename('realtime', 'mp4', d));
   ok(makeFilename('event', 'webm', d) === 'スプリント_イベント_20261211_1905.webm', 'filename event', makeFilename('event', 'webm', d));
+  ok(makeFilename('realtime', 'mp4', d, 'キック') === 'キック_等速_20261211_1905.mp4', 'filename kick realtime', makeFilename('realtime', 'mp4', d, 'キック'));
+  ok(makeFilename('event', 'mp4', d, 'キック') === 'キック_イベント_20261211_1905.mp4', 'filename kick event', makeFilename('event', 'mp4', d, 'キック'));
 
   const f1 = fitRect(640, 480, 1280, 720);
   ok(f1.h === 720 && f1.w === 960 && f1.x === 160 && f1.y === 0, 'fitRect 4:3 into 16:9 pillarbox', JSON.stringify(f1));
@@ -507,6 +537,73 @@ console.log('[sync] arm-leg lag pairing');
   const syncIssue = res.guidance.issues.find((g) => g.id === 'sprint_arm_leg_sync');
   ok(syncIssue && syncIssue.checkMetric === 'syncLag' && syncIssue.point === '腕と反対の脚を一緒に前へ',
     'sync issue has stable check metric + point');
+}
+
+
+/* ============ v0.2.0: キック指標・履歴・ボール検出 ============ */
+console.log('[kick] speed / gating / history / ball');
+{
+  // 速度換算: 足20m/s ×1.3 = 26m/s = 93.6km/h → 約94、幅 90〜101
+  const est = estimateBallSpeed(20);
+  ok(est.center === 94 && est.low === 90 && est.high === 101, 'ball speed range x1.25-1.40 center 1.3', JSON.stringify(est));
+  ok(estimateBallSpeed(null) === null, 'ball speed null when foot speed unknown');
+
+  // 角度ゲーティング（仕様§3）
+  ok(kickGate('estSpeed', 'side') === 2 && kickGate('estSpeed', 'diag') === -1 && kickGate('estSpeed', 'rear') === -1,
+    'estimated speed only from side');
+  ok(kickGate('supportShin', 'side') === 2 && kickGate('supportShin', 'rear') === -1, 'shin not from rear');
+  ok(kickGate('supportLat', 'side') === -1 && kickGate('supportLat', 'rear') === 2, 'lateral only diag/rear');
+  ok(kickGate('lastStepSpeed', 'side') === 2 && kickGate('lastStepSpeed', 'rear') === 0, 'last-step speed rear is display-only');
+
+  // 履歴: 同じ動画の再解析は置き換え、同じ側の前回を取る
+  let hist = [];
+  hist = appendHistory(hist, { date: '2026-12-01', fileKey: 'a', side: 'right', metrics: { lastStepSpeed: 3 } });
+  hist = appendHistory(hist, { date: '2026-12-05', fileKey: 'b', side: 'left', metrics: { lastStepSpeed: 2 } });
+  hist = appendHistory(hist, { date: '2026-12-10', fileKey: 'a', side: 'right', metrics: { lastStepSpeed: 3.5 } });
+  ok(hist.length === 2, 'history replaces same file', JSON.stringify(hist));
+  ok(previousSameSide(hist, 'right', 'a') === null, 'previous excludes same file');
+  ok(previousSameSide(hist, 'left').metrics.lastStepSpeed === 2, 'previous same side found');
+  const diff = historyDiff({ lastStepSpeed: 3.5, supportShin: 12 }, { lastStepSpeed: 3.0, supportShin: 20 });
+  ok(diff.lastStepSpeed === 0.5 && diff.supportShin === -8, 'history diff signed', JSON.stringify(diff));
+  ok(Object.keys(historyDiff({ a: 1 }, null)).length === 0, 'history diff empty without prev');
+
+  // 連鎖: 合成キックでは股関節→膝→足の順序判定が返る
+  const rows = buildRows(kickFrames(), 1);
+  const res = analyzeKick(rows, 30, 30, { direction: 1, angle: 'side', heightCm: 170, videoW: 1000, videoH: 1000 });
+  const chain = chainAnalysis(rows, res.trials[0], 30, 30);
+  ok(chain.peaks.length === 3 && chain.peaks[2].label === '足', 'chain peaks thigh/shank/foot');
+  ok(chain.series.every((s2) => s2.pts.length > 3), 'chain series for chart');
+  ok(typeof chain.orderOk === 'boolean' && chain.judgment.length > 0, 'chain judgment text', chain.judgment);
+
+  // 最後の一歩の開始は軸足接地より前
+  const t = res.trials[0];
+  ok(lastStepStart(rows, t.support, t.contact, 30) <= t.contact, 'last step start before contact');
+
+  // ボール検出: 緑の背景に白い円 → 検出できる
+  const W = 640, H = 480;
+  const data = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    const inBall = Math.hypot(x - 400, y - 380) < 34;
+    const inLine = y > 440 && y < 448; // 白線（細長いので除外されるはず）
+    if (inBall || inLine) { data[i] = 245; data[i + 1] = 245; data[i + 2] = 240; }
+    else { data[i] = 40; data[i + 1] = 120; data[i + 2] = 50; }
+    data[i + 3] = 255;
+  }
+  const found = detectBall({ data, width: W, height: H });
+  ok(found && near(found.x, 0.58, 0.67) && near(found.y, 0.74, 0.84), 'ball detected at white circle', JSON.stringify(found));
+  ok(found && found.confidence >= 0.62, 'ball confidence high for clean circle', String(found && found.confidence));
+  // 白いものがなければ null
+  const data2 = new Uint8ClampedArray(W * H * 4);
+  for (let i = 0; i < W * H; i++) { data2[i * 4] = 40; data2[i * 4 + 1] = 120; data2[i * 4 + 2] = 50; data2[i * 4 + 3] = 255; }
+  ok(detectBall({ data: data2, width: W, height: H }) === null, 'no ball -> null');
+  // キックの場面コメント分類
+  const kg = classifyEventLines([
+    '軸足のすね-8°、前に倒れている。すねを後ろに倒してブレーキをかける',
+    '軸足のすね14°、後ろに倒れてブレーキが効いている',
+  ]);
+  ok(kg.bad.length === 1 && kg.good.length === 1, 'classify kick shin lines', JSON.stringify(kg));
+  ok(kg.cues.some((c) => c.includes('ブレーキをかける')), 'classify kick cue extracted', JSON.stringify(kg.cues));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
