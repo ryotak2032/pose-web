@@ -10,7 +10,6 @@ import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks }
 import { movingSegments, analyzeSprint, analyzeShoot } from './analysis.js';
 import { renderSummary, renderNotes, renderEvents, SkeletonPlayer, rowsToCsv } from './render.js';
 import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js';
-import { gateConfigured, hashMatches, computeHashHex } from './gate.js';
 
 const $ = (id) => document.getElementById(id);
 const video = $('src');
@@ -35,7 +34,9 @@ function setStatus(msg, isErr = false) {
 }
 function setProgress(done, total, detected) {
   $('progress-wrap').style.display = 'block';
-  $('progress-bar').style.width = (total ? (done / total) * 100 : 0) + '%';
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  $('progress-bar').style.width = pct + '%';
+  $('progress-track').setAttribute('aria-valuenow', String(pct));
   $('progress-text').textContent = `骨格推定中… ${done} / ${total} フレーム（検出 ${detected}）`;
 }
 function hideProgress() { $('progress-wrap').style.display = 'none'; }
@@ -44,6 +45,8 @@ function setMode(m, updateUrl = true) {
   mode = m;
   $('mode-sprint').classList.toggle('active', m === 'sprint');
   $('mode-shoot').classList.toggle('active', m === 'shoot');
+  $('mode-sprint').setAttribute('aria-pressed', String(m === 'sprint'));
+  $('mode-shoot').setAttribute('aria-pressed', String(m === 'shoot'));
   // シュートは準備中（v0.1.1ではスプリントのみ）。解析コードは残し、UIからは到達できない。
   const shootSoon = m === 'shoot';
   $('upload-area').classList.toggle('hidden', shootSoon);
@@ -66,6 +69,9 @@ $('mode-shoot').addEventListener('click', () => setMode('shoot'));
 const drop = $('drop');
 const fileInput = $('file');
 drop.addEventListener('click', () => fileInput.click());
+drop.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); }
+});
 drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', (e) => {
@@ -116,6 +122,7 @@ function setDlStatus(msg, isErr = false) {
 function setDlProgress(frac) {
   $('dl-progress').classList.remove('hidden');
   $('dl-bar').style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%';
+  $('dl-track').setAttribute('aria-valuenow', String(Math.round(Math.max(0, Math.min(1, frac)) * 100)));
   $('dl-progress-text').textContent = `生成中… ${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`;
 }
 function hideDlProgress() { $('dl-progress').classList.add('hidden'); }
@@ -281,42 +288,6 @@ function bindPlayer() {
   speedSel.onchange = () => { if (player) player.speed = parseFloat(speedSel.value); };
 }
 
-function initApp() {
-  $('gate').classList.add('hidden');
-  $('app').classList.remove('hidden');
-  refreshDownloadUi();
-  setMode(mode, false);
-  setStatus('種目を選んで動画を入れてください。解析はこの端末の中だけで行われます。');
-}
-
-/* パスワードゲート: 開錠するまでアプリを初期化しない（モデル読み込みも始まらない）。
- * 同じタブの再読み込みでは聞き直さない（sessionStorage）。 */
-const GATE_KEY = 'pose-web-unlocked';
-if (!APP.passwordGate || sessionStorage.getItem(GATE_KEY) === '1') {
-  initApp();
-} else {
-  $('app').classList.add('hidden');
-  $('gate').classList.remove('hidden');
-  const msg = $('gate-msg');
-  if (!gateConfigured(APP.passwordHash)) {
-    msg.textContent = '準備中です。しばらくお待ちください。';
-    $('gate-btn').disabled = true;
-    $('gate-pw').disabled = true;
-  }
-  const tryOpen = async () => {
-    const pw = $('gate-pw').value;
-    if (!pw) { msg.textContent = 'パスワードを入力してください。'; return; }
-    const hex = await computeHashHex(APP.passwordSalt, pw);
-    if (hashMatches(hex, APP.passwordHash)) {
-      sessionStorage.setItem(GATE_KEY, '1');
-      initApp();
-    } else {
-      msg.textContent = 'パスワードが違います。';
-      $('gate-pw').value = '';
-      $('gate-pw').focus();
-    }
-  };
-  $('gate-btn').addEventListener('click', tryOpen);
-  $('gate-pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') tryOpen(); });
-  $('gate-pw').focus();
-}
+refreshDownloadUi();
+setMode(mode, false);
+setStatus('種目を選んで動画を入れてください。解析はこの端末の中だけで行われます。');

@@ -3,7 +3,6 @@
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex } from '../js/metrics.js';
 import { parseModeParam } from '../js/config.js';
-import { gateConfigured, hashMatches } from '../js/gate.js';
 import { movingSegments, analyzeSprint, analyzeShoot, holdJudgment } from '../js/analysis.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt } from '../js/video_export.js';
 import { fitRect } from '../js/render.js';
@@ -325,19 +324,6 @@ console.log('[link] mode deep link');
   ok(parseModeParam('') === 'sprint', 'missing mode defaults to sprint');
   ok(parseModeParam('?mode=unknown') === 'sprint', 'invalid mode defaults to sprint');
   ok(parseModeParam('?foo=1&mode=shoot') === 'shoot', 'mode found among other params');
-}
-
-/* ============ パスワードゲート ============ */
-console.log('[gate] password gate');
-{
-  const H = 'a'.repeat(64);
-  ok(hashMatches(H, H) === true, 'matching hash opens');
-  ok(hashMatches('b'.repeat(64), H) === false, 'different hash rejected');
-  ok(hashMatches(H, 'SET_BEFORE_DEPLOY') === false, 'placeholder hash fails closed');
-  ok(hashMatches(H, '') === false, 'empty hash fails closed');
-  ok(gateConfigured(H) === true, '64-hex hash is configured');
-  ok(gateConfigured('SET_BEFORE_DEPLOY') === false, 'placeholder is not configured');
-  ok(gateConfigured('') === false && gateConfigured(undefined) === false, 'missing hash is not configured');
 }
 
 /* ============ 動画書き出し（タイムライン計画） ============ */

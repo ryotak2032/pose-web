@@ -8,16 +8,7 @@
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-<div id="gate" class="hidden">
-  <div class="gate-card">
-    <h1>フォーム分析</h1>
-    <p>パスワードを入力してください。</p>
-    <input type="password" id="gate-pw" placeholder="パスワード" autocomplete="current-password">
-    <div id="gate-msg"></div>
-    <button class="primary" id="gate-btn">開く</button>
-  </div>
-</div>
-<div id="app">
+
 <header>
   <h1>フォーム分析</h1>
   <p>動画を入れるだけで、スプリントのフォームを数値で振り返れます。動画は端末の外に出ません。</p>
@@ -26,10 +17,12 @@
   <section class="card">
     <h2>1. 種目と動画を選ぶ</h2>
     <div class="mode-row">
-      <button class="mode-btn active" id="mode-sprint">スプリント</button>
-      <button class="mode-btn" id="mode-shoot">シュート</button>
+      <div class="segmented" role="group" aria-label="種目">
+        <button class="mode-btn active" id="mode-sprint" aria-pressed="true">スプリント</button>
+        <button class="mode-btn" id="mode-shoot" aria-pressed="false">シュート</button>
+      </div>
       <label class="fps" id="fps-label">撮影fps
-        <select id="fps-select">
+        <select id="fps-select" aria-label="撮影fps">
           <option value="30" selected>30（通常）</option>
           <option value="60">60</option>
           <option value="120">120（スロー）</option>
@@ -38,19 +31,19 @@
       </label>
     </div>
     <div id="upload-area">
-      <div id="drop">
+      <div id="drop" role="button" tabindex="0" aria-label="動画ファイルを選ぶ">
         <div class="big">ここに動画をドロップ</div>
         <div>またはクリックしてファイルを選ぶ（mp4 / mov / webm）</div>
         <div style="margin-top:8px;font-size:13px">分析したい動きの前後だけ切り取ってアップロードしてください。立っている部分や歩き戻しは自動で除きます。</div>
       </div>
-      <input type="file" id="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" class="hidden">
+      <input type="file" id="file" aria-label="動画ファイル" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" class="hidden">
       <div class="privacy">解析はすべてこの端末のブラウザ内で行われます。動画がサーバーに送信されることはありません。姿勢推定モデルもこのページに含まれているため、読み込みのための通信は発生しません。</div>
       <div id="progress-wrap">
-        <div class="bar"><i id="progress-bar"></i></div>
+        <div class="bar" role="progressbar" aria-label="骨格推定の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><i id="progress-bar"></i></div>
         <div id="progress-text"></div>
         <div style="margin-top:10px"><button class="sub" id="cancel">中止する</button></div>
       </div>
-      <div id="status"></div>
+      <div id="status" aria-live="polite"></div>
     </div>
     <div id="shoot-soon" class="hidden">
       <p class="soon-text">シュート分析は準備中です。スプリント分析を仕上げてから、撮影角度ごとの判定と推定シュート速度を含めて作ります。</p>
@@ -78,22 +71,22 @@
       </div>
       <p class="dl-note" style="margin-top:10px">等速動画は骨格つきの実時間再生、イベント動画は場面ごとに2秒止まって数値とコメントを表示します。生成はこの端末の中で行われ、mp4形式（環境によりwebm）で保存されます。</p>
       <div id="dl-progress" class="hidden">
-        <div class="bar"><i id="dl-bar"></i></div>
+        <div class="bar" role="progressbar" aria-label="動画生成の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="dl-track"><i id="dl-bar"></i></div>
         <div id="dl-progress-text"></div>
         <div style="margin-top:10px"><button class="sub" id="dl-cancel">中止する</button></div>
       </div>
-      <div id="dl-status"></div>
+      <div id="dl-status" aria-live="polite"></div>
     </div>
   </section>
 
   <section class="card hidden" id="skel-card">
     <h2>骨格だけの再生</h2>
-    <canvas id="skel-canvas" width="960" height="540"></canvas>
+    <canvas id="skel-canvas" width="960" height="540" role="img" aria-label="骨格だけの再生"></canvas>
     <div class="skel-ctrl">
       <button class="act" id="skel-play">再生</button>
-      <input type="range" id="skel-scrub" min="0" max="100" value="0">
-      <label style="font-size:13px;color:var(--muted)">速度
-        <select id="skel-speed"><option value="0.25">0.25倍</option><option value="0.5" selected>0.5倍</option><option value="1">1倍</option></select>
+      <input type="range" id="skel-scrub" min="0" max="100" value="0" aria-label="再生位置">
+      <label>速度
+        <select id="skel-speed" aria-label="再生速度"><option value="0.25">0.25倍</option><option value="0.5" selected>0.5倍</option><option value="1">1倍</option></select>
       </label>
     </div>
     <div class="legend" style="margin-top:8px"><span class="dot l"></span>左　<span class="dot r"></span>右　／　全員、左から右へ走る向きに揃えて表示します</div>
@@ -116,7 +109,6 @@
     <p class="privacy">数値は2D映像からの推定で、角度にはおよそ5°の誤差があります。目安は「判定の参考」として使い、自分の前回との比較を主軸にしてください。</p>
   </section>
 </main>
-</div>
 <video id="src" muted playsinline></video>
 <script type="module" src="js/app.js"></script>
 </body>

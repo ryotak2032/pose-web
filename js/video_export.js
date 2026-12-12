@@ -149,7 +149,7 @@ export function buildPanelGroups(ev) {
   const groups = [
     { label: 'いい点', color: '#2E9E57', lines: good },
     { label: '悪い点', color: '#D93A2B', lines: bad },
-    { label: '改善点', color: '#0066cc', lines: cues.length ? cues : (bad.length ? [] : ['この形を速い走りでも再現する']) },
+    { label: '改善点', color: '#0B57D0', lines: cues.length ? cues : (bad.length ? [] : ['この形を速い走りでも再現する']) },
   ];
   return groups.filter((g) => g.lines.length);
 }
@@ -234,7 +234,7 @@ function drawPillLabel(ctx, x, y, text, dark) {
   const w = ctx.measureText(text).width + 28;
   ctx.fillStyle = dark ? 'rgba(29,29,31,0.72)' : 'rgba(255,255,255,0.88)';
   ctx.beginPath(); rr(ctx, x, y, w, 36, 18); ctx.fill();
-  ctx.fillStyle = dark ? '#ffffff' : '#1d1d1f';
+  ctx.fillStyle = dark ? '#FFFFFF' : '#1F1F1F';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, x + 14, y + 19);
   ctx.textBaseline = 'alphabetic';
@@ -246,7 +246,7 @@ function makeDrawAt(kind, ctx, video, data, result, timeline) {
   const vw = video.videoWidth, vh = video.videoHeight;
   if (kind === 'realtime') {
     return (step, vt, outT) => {
-      ctx.fillStyle = '#f5f5f7';
+      ctx.fillStyle = '#F0F4F9';
       ctx.fillRect(0, 0, W, H);
       const fr = fitRect(vw, vh, W, H);
       ctx.drawImage(video, fr.x, fr.y, fr.w, fr.h);
@@ -283,7 +283,7 @@ function makeDrawAt(kind, ctx, video, data, result, timeline) {
         focus: ev ? ev.focus : null,
       });
     }
-    ctx.fillStyle = '#e0e0e0';
+    ctx.fillStyle = '#C4C7C5';
     ctx.fillRect(leftW, 0, 1, H);
     if (step.type === 'freeze') {
       const ev = step.event;

@@ -99,7 +99,7 @@ export function renderSummary(el, result, modeId) {
     ? '<td class="hold">判定保留</td>'
     : `<td class="${isOut(v, range) ? 'out' : ''}">${fmtVal(v, unit, signed)}</td>`;
   if (modeId === 'sprint') {
-    html += '<table class="stats"><thead><tr><th>項目</th>'
+    html += '<div class="table-scroll"><table class="stats"><thead><tr><th>項目</th>'
       + '<th><span class="dot l"></span>L</th><th><span class="dot r"></span>R</th><th>目安</th></tr></thead><tbody>';
     for (const r of result.summaryRows) {
       html += `<tr><td>${r.label}</td>`
@@ -113,18 +113,18 @@ export function renderSummary(el, result, modeId) {
           : `<td colspan="2" class="${isOut(r.value, r.range) ? 'out' : ''}">${fmtVal(r.value, r.unit)}</td>`)
         + `<td>${rangeText(r.range, r.unit)}</td></tr>`;
     }
-    html += '</tbody></table>';
+    html += '</tbody></table></div>';
     if (result.hold && (result.hold.holdL || result.hold.holdR)) {
       html += '<p class="detect-line">判定保留（検出が少なく判定できません）の項目は、人物が大きく写る距離で撮り直すと判定できます。</p>';
     }
   } else {
-    html += '<table class="stats"><thead><tr><th>項目</th><th>値（中央値）</th><th>目安</th></tr></thead><tbody>';
+    html += '<div class="table-scroll"><table class="stats"><thead><tr><th>項目</th><th>値（中央値）</th><th>目安</th></tr></thead><tbody>';
     for (const r of result.summaryRows) {
       html += `<tr><td>${r.label}</td>`
         + `<td class="${isOut(r.value, r.range) ? 'out' : ''}">${fmtVal(r.value, r.unit)}</td>`
         + `<td>${r.range ? rangeText(r.range, r.unit) + '（暫定）' : '—'}</td></tr>`;
     }
-    html += '</tbody></table>';
+    html += '</tbody></table></div>';
   }
   el.innerHTML = html;
 }
@@ -350,9 +350,9 @@ export class SkeletonPlayer {
 }
 
 /* ---------- 動画書き出し用の描画（等速動画・イベント動画で共用） ---------- */
-export const FONT_STACK = '"SF Pro Display","SF Pro Text",system-ui,-apple-system,"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif';
-const INK = '#1d1d1f', MUTED = '#7a7a7a', HAIRLINE = '#e0e0e0', DIVIDER = '#f0f0f0';
-const RED = '#D93A2B', GREEN = '#2E9E57', BLUE = '#0066cc';
+export const FONT_STACK = '"Google Sans","Roboto",system-ui,-apple-system,"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",sans-serif';
+const INK = '#1F1F1F', MUTED = '#444746', HAIRLINE = '#C4C7C5', DIVIDER = '#E9EEF6';
+const RED = '#D93A2B', GREEN = '#2E9E57', BLUE = '#0B57D0';
 
 /* 元サイズを枠に収める（contain）矩形。余白は背景色で埋める前提。 */
 export function fitRect(sw, sh, dw, dh) {
@@ -398,7 +398,7 @@ function rr(ctx, x, y, w, h, r) {
 function panelChip(ctx, x, y, text, color) {
   ctx.font = `600 16px ${FONT_STACK}`;
   const w = ctx.measureText(text).width + 24;
-  ctx.fillStyle = '#f5f5f7';
+  ctx.fillStyle = '#F0F4F9';
   ctx.strokeStyle = HAIRLINE; ctx.lineWidth = 1;
   ctx.beginPath();
   rr(ctx, x, y, w, 26, 13);

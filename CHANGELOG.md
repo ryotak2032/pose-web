@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## v0.1.3 — 2026-12-12
+
+デザインを Google / Material のデザイン言語に刷新し、パスワードゲートを撤去した
+（ユーザー決定 2026-12-12「Google系のデザインにして。全部適用して」／
+「パスワードとかないとアクセスできないようにしといて」→ 同日ゲート撤去を決定）。
+
+- Google のデザインキットを適用：gemini-frontend-design（意図のある階層、
+  主役は意識ポイントの大きな表示）、DESIGN.md 仕様（DESIGN.md を
+  YAMLトークン＋散文の形式で書き直し）、Atmospheric Glass 例
+  （面の役割で階層を作る考え方。見た目は明るい Material 面）、
+  modern-web-guidance（結果表示の入場アニメーション、Material easing、
+  prefers-reduced-motion 対応）、a11y-debugging（コントラスト 4.5:1 以上を
+  数値確認、タップ領域 48px 以上、フォーカスリング、キーボード操作、
+  aria-live / progressbar）、web.dev Learn Responsive Design
+  （モバイルで表はカード内スクロール、イベントカード1列）
+- 色は Material のカラーロール（primary #0B57D0、primary-container #D3E3FD、
+  surface 系、on-surface #1F1F1F）。カード角丸28px、セグメンテッドボタン、
+  控えめな影。判定の赤と骨格色は変更なし。イベント動画のパネル色・書体も追随
+- パスワードゲートを撤去：開いてすぐ解析画面が出る。ゲートUI・照合コード・
+  ハッシュ値を削除した（noindex はそのまま残置）
+
 ## v0.1.2 — 2026-12-11
 
 等速動画・イベント動画のダウンロードを追加（ユーザー要望「イベント動画と等速動画はダウンロードできるといい」）。
