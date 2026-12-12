@@ -21,7 +21,7 @@ const TASKS_VISION_URL = new URL('../vendor/vision_bundle.mjs', import.meta.url)
 const WASM_URL = new URL('../vendor/wasm', import.meta.url).href;
 const MODEL_URL = new URL('../vendor/pose_landmarker_full.task', import.meta.url).href;
 
-let landmarkerPromise = null;
+const landmarkerPromises = new Map(); // numPoses -> Promise
 
 /* WebGLがソフトウェア描画（SwiftShader / llvmpipe等）かどうか */
 export function isSoftwareRenderer(renderer) {
@@ -37,9 +37,9 @@ export function isSoftwareRenderer(renderer) {
   return /swiftshader|llvmpipe|software|subzero/i.test(String(name || ''));
 }
 
-export function loadLandmarker(onStatus) {
-  if (!landmarkerPromise) {
-    landmarkerPromise = (async () => {
+export function loadLandmarker(onStatus, numPoses = 1) {
+  if (!landmarkerPromises.has(numPoses)) {
+    landmarkerPromises.set(numPoses, (async () => {
       try {
         if (onStatus) onStatus('姿勢推定モデルを読み込んでいます…');
         const vision = await import(TASKS_VISION_URL);
@@ -47,7 +47,7 @@ export function loadLandmarker(onStatus) {
         const base = {
           baseOptions: { modelAssetPath: MODEL_URL },
           runningMode: 'VIDEO',
-          numPoses: 1,
+          numPoses,
           minPoseDetectionConfidence: 0.4,
           minPosePresenceConfidence: 0.4,
           minTrackingConfidence: 0.4,
@@ -66,12 +66,12 @@ export function loadLandmarker(onStatus) {
         }
         throw lastErr;
       } catch (e) {
-        landmarkerPromise = null; // 次回また試せるようにする
+        landmarkerPromises.delete(numPoses); // 次回また試せるようにする
         throw new Error('姿勢推定モデルの読み込みに失敗しました。ページを再読み込みして、もう一度お試しください。');
       }
-    })();
+    })());
   }
-  return landmarkerPromise;
+  return landmarkerPromises.get(numPoses);
 }
 
 /* 進捗表示を実際に描画させるための譲り。
@@ -128,7 +128,7 @@ export function seekPresentedFrame(video, t, timeoutMs = 700) {
     }
     seekTo(video, t).then(() => {
       // rVFCが来ない環境向け: seeked後少し待って諦める
-      setTimeout(finish, typeof video.requestVideoFrameCallback === 'function' ? 250 : 0);
+      setTimeout(finish, typeof video.requestVideoFrameCallback === 'function' ? 80 : 0);
     });
     setTimeout(finish, timeoutMs);
   });
@@ -176,6 +176,28 @@ export async function processVideo(video, landmarker, opts) {
   let lastYield = 0;
   let prevLm = null; // 左右入れ替わり補正用（直前に検出できたフレーム）
 
+  // 複数人が写る場合の人物選択: 最初はボール位置（preferPoint）に
+  // 最も近い人物、以降は直前の腰中心への近さ（同一人物の追跡）を優先する。
+  // キッカー以外を誤認しないための対策（2026-12-12 ユーザー指摘）。
+  let prevCenter = null;
+  const choosePose = (poses) => {
+    if (!poses.length) return null;
+    if (poses.length === 1) return poses[0];
+    let best = null, bestScore = Infinity;
+    for (const p of poses) {
+      let score = 0;
+      if (prevCenter) {
+        score += 2 * Math.hypot(p.cx - prevCenter.x, (p.cy - prevCenter.y) * (H / W));
+      }
+      if (opts.preferPoint) {
+        score += (prevCenter ? 0.5 : 1)
+          * Math.hypot(p.cx - opts.preferPoint.x, (p.cy - opts.preferPoint.y) * (H / W));
+      }
+      if (score < bestScore) { bestScore = score; best = p; }
+    }
+    return best;
+  };
+
   // 現在の動画フレームを1サンプル分処理する
   const processSample = (i, actualTime) => {
     const t = Math.min(duration - 0.001, i * stepSec);
@@ -186,13 +208,24 @@ export async function processVideo(video, landmarker, opts) {
     let lm = null;
     try {
       const res = landmarker.detectForVideo(canvas, tsCursor + Math.round(i * stepSec * 1000));
-      if (res && res.landmarks && res.landmarks[0]) {
-        lm = {};
-        for (const name of LM_NAMES) {
-          const p = res.landmarks[0][LM_IDX[name]];
-          lm[name] = { x: p.x, y: p.y, vis: p.visibility ?? 0 };
+      if (res && res.landmarks && res.landmarks.length) {
+        // 候補人物ごとに腰中心（画面全体に対する正規化座標）を求めて選ぶ
+        const poses = res.landmarks.map((lms) => {
+          const lh = lms[LM_IDX.l_hip], rh = lms[LM_IDX.r_hip];
+          const cx = (crop.x0 + ((lh.x + rh.x) / 2) * crop.box) / W;
+          const cy = (crop.y0 + ((lh.y + rh.y) / 2) * crop.box) / H;
+          return { lms, cx, cy };
+        });
+        const chosen = choosePose(poses);
+        if (chosen) {
+          prevCenter = { x: chosen.cx, y: chosen.cy };
+          lm = {};
+          for (const name of LM_NAMES) {
+            const p = chosen.lms[LM_IDX[name]];
+            lm[name] = { x: p.x, y: p.y, vis: p.visibility ?? 0 };
+          }
+          detected++;
         }
-        detected++;
       }
     } catch (e) {
       lm = null; // 1フレームの失敗は未検出として続行する
@@ -227,9 +260,11 @@ export async function processVideo(video, landmarker, opts) {
     && opts.sequential !== false && !isIOS;
   if (canSequential) {
     try {
+      dbg('seek0');
       await seekTo(video, 0);
+      dbg('play');
       video.muted = true;
-      video.playbackRate = 2;
+      video.playbackRate = 1;
       await new Promise((resolve, reject) => {
         let settled = false;
         let watchdog = null;
@@ -285,6 +320,7 @@ export async function processVideo(video, landmarker, opts) {
         video.play().catch(finish);
       });
     } catch (e) {
+      dbg('seq error ' + (e && e.message));
       if (e && e.message === 'CANCELLED') throw e;
       // フォールバック: 残りをシーク方式で処理する
       try { video.pause(); } catch (e2) { /* ignore */ }
@@ -482,4 +518,110 @@ export async function captureFrame(video, tSec) {
   canvas.tActual = video.currentTime;
   canvas.isBlackFrame = isBlackFrame(canvas);
   return canvas;
+}
+
+/* ボール逆算検出のためのグレースケール走査。
+ * 動画を縮小（幅320）して等間隔に取り、ball.js の
+ * detectBallByMotion に渡せる形で返す。
+ * 順方向再生で取り込めれば速く、無理な環境ではシークで取る。
+ * 戻り値: [{ t, gray: Uint8Array, w, h }] */
+export async function scanGrayFrames(video, opts = {}) {
+  const dbg = (st) => { try { window.__scanState = st; } catch (e) { /* ignore */ } };
+  dbg('start');
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const duration = video.duration;
+  if (!vw || !vh || !isFinite(duration) || duration <= 0) return [];
+  const w = 320;
+  const h = Math.max(2, Math.round(w * vh / vw / 2) * 2);
+  const stepSec = Math.max(1 / 15, duration / 90);
+  const total = Math.max(2, Math.floor(duration / stepSec));
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const frames = [];
+  const grab = (t) => {
+    ctx.drawImage(video, 0, 0, w, h);
+    if (isBlackFrame(canvas)) return false;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const gray = new Uint8Array(w * h);
+    for (let p = 0; p < w * h; p++) {
+      gray[p] = (data[p * 4] * 77 + data[p * 4 + 1] * 150 + data[p * 4 + 2] * 29) >> 8;
+    }
+    frames.push({ t, gray, w, h });
+    return true;
+  };
+
+  // 連続再生しながら提示フレームをその場で取り込む。途中で止めたり
+  // シークしたりすると、提示フレームと時刻ラベルがずれて差分追跡が
+  // 壊れる（実測でボール位置が大きくずれた）。
+  if (typeof video.requestVideoFrameCallback === 'function'
+    && opts.sequential !== false) {
+    try {
+      dbg('seek0');
+      await seekTo(video, 0);
+      dbg('play');
+      video.muted = true;
+      video.playsInline = true;
+      video.playbackRate = 1;
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        let watchdog = null;
+        let nextT = 0;
+        const finish = (err) => {
+          if (settled) return;
+          settled = true;
+          if (watchdog) clearTimeout(watchdog);
+          try { video.pause(); } catch (e) { /* ignore */ }
+          if (err) reject(err); else resolve();
+        };
+        const arm = () => {
+          if (watchdog) clearTimeout(watchdog);
+          watchdog = setTimeout(() => finish(new Error('STALLED')), 5000);
+        };
+        const onFrame = (now, meta) => {
+          if (settled) return;
+          arm();
+          if (opts.isCancelled && opts.isCancelled()) { finish(new Error('CANCELLED')); return; }
+          const mediaTime = meta && typeof meta.mediaTime === 'number'
+            ? meta.mediaTime : video.currentTime;
+          if (mediaTime >= nextT - stepSec / 2) {
+            dbg('frame ' + mediaTime.toFixed(2) + ' n=' + frames.length);
+            grab(mediaTime);
+            nextT = mediaTime + stepSec;
+            if (opts.onProgress) opts.onProgress(frames.length, total);
+          }
+          if (mediaTime >= duration - stepSec) { finish(); return; }
+          video.requestVideoFrameCallback(onFrame);
+        };
+        video.addEventListener('ended', () => finish(), { once: true });
+        setTimeout(() => finish(new Error('SCAN_TIMEOUT')), 20000);
+        arm();
+        video.requestVideoFrameCallback(onFrame);
+        video.play().catch(finish);
+      });
+      video.playbackRate = 1;
+      dbg('seq done n=' + frames.length + '/' + total);
+      if (frames.length >= Math.max(10, total * 0.5)) return frames;
+    } catch (e) {
+      dbg('seq error ' + (e && e.message));
+      if (e && e.message === 'CANCELLED') throw e;
+      try { video.pause(); } catch (e2) { /* ignore */ }
+      video.playbackRate = 1;
+      frames.length = 0;
+    }
+  }
+  dbg('seek-fallback n=' + frames.length);
+  // フォールバック: シーク方式
+  for (let i = 0; i < total; i++) {
+    if (opts.isCancelled && opts.isCancelled()) throw new Error('CANCELLED');
+    const presented = await seekPresentedFrame(
+      video, Math.min(duration - 0.001, i * stepSec), 400);
+    await waitPresentedFrame(video, 200);
+    await nextPaint();
+    grab(presented);
+    dbg('seek ' + i + '/' + total);
+    if (opts.onProgress) opts.onProgress(i + 1, total);
+    if (i % 10 === 0) await yieldPaint();
+  }
+  return frames;
 }

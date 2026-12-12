@@ -281,6 +281,7 @@ video#src{display:none}
 .kick-speed-value{font-size:44px;font-weight:500;line-height:1.15;font-variant-numeric:tabular-nums}
 .kick-speed-unit{font-size:18px;margin-left:4px}
 .kick-speed-sub{font-size:13px}
+.kick-speed-note{font-size:12px;opacity:.75;margin-top:4px}
 .kick-main{background:var(--surface-container-low);border-radius:var(--radius-inner);
   padding:20px 24px;flex:1;min-width:240px;display:flex;flex-direction:column;gap:8px;justify-content:center}
 .kick-main>div{display:flex;justify-content:space-between;gap:16px}

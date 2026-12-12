@@ -422,7 +422,7 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
       text(ctx(), ' km/h', vx, cy + 36,
         { size: 36, weight: 500, color: T.onPrimaryContainer });
       cy += 116;
-      text(ctx(), `${k.estBall.low}〜${k.estBall.high} km/h（暫定換算）`,
+      text(ctx(), `${k.estBall.low}〜${k.estBall.high} km/h。独自の計算式で推定した速度であり、実際の速度とはずれが生じます`,
         MARGIN + 48, cy, { size: FS.small, color: T.onPrimaryContainer });
       cy += 48;
       text(ctx(), `足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'} m/s`,

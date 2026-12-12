@@ -3,8 +3,8 @@
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
-import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact } from '../js/analysis.js';
-import { detectBall } from '../js/ball.js';
+import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle } from '../js/analysis.js';
+import { detectBall, detectBallByMotion } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt, prepareExportData } from '../js/video_export.js';
@@ -924,6 +924,86 @@ console.log('[kick] impact refinement / iOS timing jitter');
       'impact stable under timing jitter',
       `${base.trials[0].impact} -> ${jit.trials[0].impact}`);
   }
+}
+
+console.log('[ball motion reverse detection]');
+{
+  // 静止ボール(0.4,0.6)が t=1.0 から右へ飛び、背景の静止物(0.85,0.4)は
+  // ずっと動かない合成映像。逆算検出は動いた方だけを拾うはず。
+  const W = 320, H = 180, fps = 30;
+  const frames = [];
+  for (let i = 0; i < 60; i++) {
+    const gray = new Uint8Array(W * H).fill(60);
+    const draw = (cx, cy, r, v) => {
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if ((x - cx * W) ** 2 + (y - cy * H) ** 2 < (r * W) ** 2) gray[y * W + x] = v;
+      }
+    };
+    draw(0.85, 0.4, 0.03, 220); // 背景のボール置き場（静止）
+    const t = i / fps;
+    if (t < 1.0) draw(0.4, 0.6, 0.025, 230);
+    else draw(0.4 + (t - 1.0) * 1.2, 0.6 - (t - 1.0) * 0.35, 0.025, 230);
+    frames.push({ t, gray, w: W, h: H });
+  }
+  const found = detectBallByMotion(frames, { staticCandidates: [{ x: 0.85, y: 0.4 }] });
+  ok(found && Math.abs(found.x - 0.4) < 0.05 && Math.abs(found.y - 0.6) < 0.06,
+    'motion detection finds kicked ball pre-motion position', JSON.stringify(found));
+  ok(found && Math.abs(found.tMotion - 1.0) < 0.12,
+    'motion start time near kick moment', found && String(found.tMotion));
+  // 何も動かない映像では null
+  const still = frames.slice(0, 20).map((f) => ({ ...f, gray: frames[0].gray }));
+  ok(detectBallByMotion(still) === null, 'no motion -> null');
+  // refineImpact: 動き出し時刻があればそこに固定される
+  const rows = Array.from({ length: 80 }, (_, i) => ({
+    right_toe_full_x: 100 + i * 5, right_toe_full_y: 800, leg_full_px: 400,
+    time_actual_s: i / 30,
+  }));
+  const impM = refineImpact(rows, 'right', 50, 40, 30, null, 1000, 1000, null, 54);
+  ok(impM === 54, 'impact fixed to ball motion start', String(impM));
+}
+
+console.log('[combined ball speed]');
+{
+  const foot = { center: 73, low: 70, high: 79 };
+  const agree = combineBallSpeed(foot, 18.7); // 67km/h
+  ok(agree && agree.method === 'both-agree' && agree.low <= 68 && agree.high >= 73,
+    'agreeing methods narrow range containing both', JSON.stringify(agree));
+  const disagree = combineBallSpeed(foot, 27); // 97km/h
+  ok(disagree && disagree.method === 'both-disagree' && disagree.high >= 97,
+    'disagreeing methods widen range', JSON.stringify(disagree));
+  ok(combineBallSpeed(foot, 40) === null, 'extreme disagreement -> hold');
+  ok(combineBallSpeed(null, 20).method === 'ball', 'ball only');
+  ok(combineBallSpeed(foot, null).method === 'foot', 'foot only');
+}
+
+console.log('[perfect form / maintain]');
+{
+  const txt = buildNotionText({
+    mode: 'kick', fileName: 'kick.mp4', date: new Date(2026, 11, 12),
+    result: {
+      cue: '最後の一歩とブレーキを毎回同じに', cueDesc: '説明', notes: [],
+      guidance: { issues: [], maintain: true, top: { label: '大きな崩れなし' } },
+      summaryRows: [],
+      kick: { estBall: { center: 82, low: 79, high: 88 }, swingSpeedMs: 17.5, lastStepSpeed: 3.2, supportShin: 5, sideLabel: '右足', trials: 1, angleLabel: '真横', chain: null },
+    },
+  });
+  ok(txt.includes('大きな課題なし'), 'notion: no invented issue when form is good');
+  ok(!txt.includes('課題1位'), 'notion: no top issue field when maintain');
+  ok(txt.includes('独自の計算式で推定した速度であり、実際の速度とはずれが生じます'),
+    'notion: speed disclaimer present');
+  const widened = combineBallSpeed({ center: 73, low: 70, high: 79 }, 18.7, { depthSuspected: true });
+  ok(widened && widened.note && widened.low < 64 && widened.high > 77,
+    'depth suspected widens range with note', JSON.stringify(widened));
+}
+
+console.log('[camera angle auto]');
+{
+  const rows = (v) => Array.from({ length: 30 }, () => ({ shoulder_width_ratio: v }));
+  ok(classifyCameraAngle(rows(0.15)).angle === 'side', 'narrow shoulders -> side');
+  ok(classifyCameraAngle(rows(0.47)).angle === 'diag', 'mid shoulders -> diag');
+  ok(classifyCameraAngle(rows(0.8)).angle === 'rear', 'wide shoulders -> rear');
+  ok(classifyCameraAngle(rows(0.36)) === null, 'boundary -> null');
+  ok(classifyCameraAngle(rows(null)) === null, 'no data -> null');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

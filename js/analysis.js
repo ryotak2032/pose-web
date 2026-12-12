@@ -693,13 +693,15 @@ export function analyzeSprint(rows, segments, direction, fpsSample, fpsReal) {
   const issues = hold.lowDetection ? [] : found.slice(0, 4);
   issues.forEach((g, i) => { g.rank = i + 1; });
   const top = issues.length ? issues[0] : (hold.lowDetection ? null : { ...SPRINT.maintain, valueText: '主要な数値は目安内' });
-  const guidance = { issues: top && !issues.length ? [top] : issues, top, provisional: false, hold: hold.lowDetection };
+  const guidance = { issues, top, maintain: !issues.length && !!top, provisional: false, hold: hold.lowDetection };
 
   const notes = hold.lowDetection
     ? [{ chip: '判定保留', text: '検出が少なく判定できません。人物が大きく写る距離で撮り直してください' }]
     : [
       { chip: 'いい点', text: good.length ? good.join('。') : '接地位置と体幹を確認' },
-      { chip: '悪い点', text: bad.length ? bad.join('。') : '大きな逸脱なし' },
+      ...(issues.length
+        ? [{ chip: '悪い点', text: bad.length ? bad.join('。') : '大きな逸脱なし' }]
+        : [{ chip: 'いい点', text: '大きな課題は見つかりませんでした。今の形を維持しながら、再現性を高めましょう' }]),
     ];
   const cue = hold.lowDetection
     ? '判定保留：検出が少なく判定できません'
@@ -794,8 +796,14 @@ function footSpeed(rows, side, fpsReal, direction = 1, forwardOnly = false, fpsS
  * ピークそのままだと「ボールに触れる前」の場面になることがある
  * （2026-12-12 iPhone実機指摘）。ボール位置が分かればつま先が最も
  * 近づくフレームを、なければ速度がピークから落ち始める直前を選ぶ。 */
-export function refineImpact(rows, kick, imp, back, fpsSample, ball, videoW, videoH, kickSpeed) {
+export function refineImpact(rows, kick, imp, back, fpsSample, ball, videoW, videoH, kickSpeed, motionIdx = null) {
   const hi = Math.min(rows.length - 1, imp + Math.round(fpsSample * 0.13));
+  // ボールが動き出した時刻（逆算検出）が分かれば、それが接触の直後なので
+  // インパクトはその近傍に固定する。速度ピークだけだと接触前に寄る。
+  if (motionIdx !== null && isFinite(motionIdx)
+    && motionIdx > back && Math.abs(motionIdx - imp) <= fpsSample * 0.35) {
+    return Math.max(back + 1, Math.min(hi, Math.round(motionIdx)));
+  }
   if (ball && videoW && videoH) {
     const fx = col(rows, kick + '_toe_full_x');
     const fy = col(rows, kick + '_toe_full_y');
@@ -890,9 +898,54 @@ function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction
       if (both[i] > both[impacts[impacts.length - 1]]) impacts[impacts.length - 1] = i;
     } else impacts.push(i);
   }
+  // ボール動き出し時刻（逆算検出）に対応するサンプル位置
+  let cueIdx = null;
+  if (ballInfo && typeof ballInfo.motionTime === 'number' && isFinite(ballInfo.motionTime)) {
+    let bd = Infinity;
+    rows.forEach((r, i) => {
+      const t = typeof r.time_actual_s === 'number' ? r.time_actual_s : i / fpsSample;
+      const d = Math.abs(t - ballInfo.motionTime);
+      if (d < bd) { bd = d; cueIdx = i; }
+    });
+    if (bd > 0.35) cueIdx = null;
+  }
+  // 動き出しに近いインパクト候補があれば、それだけを対象にする
+  let impactList = impacts;
+  if (cueIdx !== null) {
+    const near = impacts.filter((i) => Math.abs(i - cueIdx) <= fpsSample * 0.35);
+    if (near.length) impactList = near;
+  }
   const trials = [];
-  for (const imp of impacts) {
-    const kick = sideOverride || ((speeds.left[imp] || 0) >= (speeds.right[imp] || 0) ? 'left' : 'right');
+  for (const imp of impactList) {
+    // 蹴り足は「インパクト付近でボールに最も近い足」で決める。
+    // 速度だけで決めると軸足の踏み込みを蹴り足と誤認することがある。
+    let kick = sideOverride;
+    if (!kick && ballInfo && ballInfo.ball && ballInfo.videoW && ballInfo.videoH) {
+      const at = cueIdx !== null ? cueIdx : imp;
+      const bx = ballInfo.ball.x * ballInfo.videoW;
+      const by = ballInfo.ball.y * ballInfo.videoH;
+      const dist = (side) => {
+        let best = Infinity;
+        for (let i = Math.max(0, at - 2); i <= Math.min(rows.length - 1, at + 2); i++) {
+          const fx = col(rows, side + '_toe_full_x')[i];
+          const fy = col(rows, side + '_toe_full_y')[i];
+          if (isFinite(fx) && isFinite(fy)) best = Math.min(best, Math.hypot(fx - bx, fy - by));
+        }
+        return best;
+      };
+      const dl = dist('left'), dr = dist('right');
+      if (isFinite(dl) && isFinite(dr)) {
+        // 軸足はボールの横に置かれるため、距離だけでは軸足を選んでしまう。
+        // 「ボールに近く、かつ速く動いている足」を蹴り足とする。
+        const spAt = (side) => Math.max(...[at - 2, at - 1, at, at + 1, at + 2]
+          .map((i) => speeds[side][i] || 0));
+        const legPx = median(col(rows, 'leg_full_px')) || 400;
+        const scoreL = spAt('left') / (1 + dl / legPx);
+        const scoreR = spAt('right') / (1 + dr / legPx);
+        kick = scoreL >= scoreR ? 'left' : 'right';
+      }
+    }
+    if (!kick) kick = (speeds.left[imp] || 0) >= (speeds.right[imp] || 0) ? 'left' : 'right';
     const support = kick === 'left' ? 'right' : 'left';
     const th = col(rows, kick + '_thigh_lift_deg');
     // 真横では、腿が後ろにある間の足の速さピークはバックスイング側の動きなので
@@ -931,7 +984,7 @@ function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction
       ballInfo ? ballInfo.ball : null,
       ballInfo ? ballInfo.videoW : null,
       ballInfo ? ballInfo.videoH : null,
-      speeds[kick]);
+      speeds[kick], cueIdx);
     trials.push({
       kick,
       support,
@@ -965,6 +1018,73 @@ export function estimateBallSpeed(footSpeedMs) {
     low: kmh(S.coefLow),
     high: kmh(S.coefHigh)
   };
+}
+
+/* 速度の複合推定（2026-12-12 ユーザー決定）:
+ * 主=ボール直接追跡（ボール径22cmをスケール基準）、副=足速度×係数。
+ * 両方あって一致すれば幅を狭め、食い違えば幅を広げ、
+ * 極端に食い違えば判定保留（null）にする。 */
+export function combineBallSpeed(footEst, ballDirectMs, opts = {}) {
+  const ballKmh = (ballDirectMs && isFinite(ballDirectMs) && ballDirectMs >= 3 && ballDirectMs <= 45)
+    ? ballDirectMs * 3.6 : null;
+  // 奥行き成分・魚眼が疑われる場合は幅を広げて参考値として出す
+  const widen = (est) => opts.depthSuspected ? {
+    ...est,
+    low: Math.round(est.low * 0.85), high: Math.round(est.high * 1.15),
+    note: '奥行き成分があるため参考値',
+  } : est;
+  if (!footEst && !ballKmh) return null;
+  if (!ballKmh) return { ...footEst, method: 'foot' };
+  if (!footEst) {
+    return widen({
+      center: Math.round(ballKmh),
+      low: Math.round(ballKmh * 0.9), high: Math.round(ballKmh * 1.1),
+      method: 'ball', ballKmh: Math.round(ballKmh),
+    });
+  }
+  const diff = Math.abs(ballKmh - footEst.center) / footEst.center;
+  if (diff > 0.45) return null; // 極端な食い違いは判定保留
+  if (diff <= 0.2) {
+    const center = Math.round(ballKmh * 0.6 + footEst.center * 0.4);
+    return widen({
+      center,
+      low: Math.round(Math.min(ballKmh, footEst.center) * 0.95),
+      high: Math.round(Math.max(ballKmh, footEst.center) * 1.05),
+      method: 'both-agree', ballKmh: Math.round(ballKmh), footKmh: footEst.center,
+    });
+  }
+  return widen({
+    center: Math.round(ballKmh * 0.5 + footEst.center * 0.5),
+    low: Math.round(Math.min(footEst.low, ballKmh * 0.9)),
+    high: Math.round(Math.max(footEst.high, ballKmh * 1.1)),
+    method: 'both-disagree', ballKmh: Math.round(ballKmh), footKmh: footEst.center,
+  });
+}
+
+
+/* 撮影角度の自動判定: 肩の左右の広がり（胴体長比）から分類する。
+ * 真横では左右の肩が重なって小さく、真後ろでは肩幅ぶん広い。
+ * 助走開始付近の安定したフレーム（前半）で中央値を取る。
+ * 自信が持てない場合は null（手動選択のままにする）。 */
+export function classifyCameraAngle(rows) {
+  const vals = [];
+  for (const r of rows) {
+    if (r && typeof r.shoulder_width_ratio === 'number'
+      && isFinite(r.shoulder_width_ratio)) vals.push(r.shoulder_width_ratio);
+  }
+  if (vals.length < 8) return null;
+  vals.sort((a, b) => a - b);
+  // 助走開始は体がカメラを向いていて真横でも肩が広く見えるため、
+  // 最も横向きになる局面（下位四分位）で判定する。真後ろでは
+  // 全局面で肩幅が広いままになる。
+  const q1 = vals[Math.floor(vals.length * 0.25)];
+  const med = vals[Math.floor(vals.length / 2)];
+  if (q1 < 0.35) return { angle: 'side', ratio: Math.round(q1 * 100) / 100 };
+  if (q1 > 0.62) return { angle: 'rear', ratio: Math.round(q1 * 100) / 100 };
+  if (q1 >= 0.42 && q1 <= 0.55 && med < 0.75) {
+    return { angle: 'diag', ratio: Math.round(q1 * 100) / 100 };
+  }
+  return null; // 境界付近は判定できない
 }
 
 /* 力の伝わり: 大腿→すね→足 の角速度ピークの順序と時刻。
@@ -1214,7 +1334,7 @@ function kickEventLines(kind, t, tm, angle) {
     if (tm.backswingKneeMin !== null) push('neutral', `${kj}膝の畳み ${Math.round(tm.backswingKneeMin)}°`);
   } else if (kind === 'impact') {
     if (gate('estSpeed') >= 2 && tm.estBall) {
-      push('neutral', `推定キック速度 約${tm.estBall.center}km/h（${tm.estBall.low}〜${tm.estBall.high}km/h、暫定換算）`);
+      push('neutral', `推定キック速度 約${tm.estBall.center}km/h（${tm.estBall.low}〜${tm.estBall.high}km/h）。独自の計算式で推定した速度であり、実際の速度とはずれが生じます`);
     }
     if (tm.swingSpeedMs !== null) {
       push('neutral', `足の速さ ${tm.swingSpeedMs.toFixed(1)}m/s（インパクト推定）`);
@@ -1272,7 +1392,7 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
   const angle = opts.angle || 'side';
   const heightCm = opts.heightCm || KICK.speed.defaultHeightCm;
   const direction = opts.direction || 1;
-  const ballInfo = { ball: opts.ball || null, videoW: opts.videoW, videoH: opts.videoH };
+  const ballInfo = { ball: opts.ball || null, videoW: opts.videoW, videoH: opts.videoH, motionTime: opts.ballMotionTime ?? null };
   let trials = findKickTrials(rows, fpsSample, fpsReal, opts.sideOverride || null, direction, angle, ballInfo);
   if (!trials.length) {
     // 人物が小さい映像等で検出が不安定な場合の緩和リトライ
@@ -1484,8 +1604,9 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
       valueText: '主指標に大きな崩れなし'
     });
   const guidance = {
-    issues: top && !issues.length ? [top] : issues,
+    issues,
     top,
+    maintain: !issues.length && !!top,
     provisional: true,
     hold: lowDetection,
     dontList: KICK.dontList,
@@ -1499,7 +1620,9 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     }] :
     [{
       chip: 'いい点',
-      text: chainTrial && chainTrial.metrics.chain.orderOk ?
+      text: !issues.length ?
+        '大きな課題は見つかりませんでした。今の形を維持しながら、再現性を高めましょう' :
+        chainTrial && chainTrial.metrics.chain.orderOk ?
         '力の伝わる順序（股関節→膝→足）がそろっている' :
         '場面ごとのチェックで軸足とブレーキの形を確認'
     }, {
@@ -1509,7 +1632,7 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
   const cue = lowDetection ? '判定保留：検出が少なく判定できません' : top.point;
   const cueDesc = lowDetection ? '' : (top.pointDesc || '');
 
-  const estBall = estimateBallSpeed(current.swingSpeedMs);
+  const estBall = combineBallSpeed(estimateBallSpeed(current.swingSpeedMs), opts.ballDirectMs ?? null, { depthSuspected: !!opts.ballDepthSuspected });
   const kickSummary = {
     side,
     sideLabel: SIDE_J[side] + '足',

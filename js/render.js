@@ -190,7 +190,8 @@ function renderKickSummary(result) {
   if (k.estBall) {
     html += `<div class="kick-speed"><div class="kick-speed-label">推定キック速度（暫定換算）</div>`
       + `<div class="kick-speed-value">約${k.estBall.center}<span class="kick-speed-unit">km/h</span></div>`
-      + `<div class="kick-speed-sub">${k.estBall.low}〜${k.estBall.high}km/h ／ 足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'}m/s</div></div>`;
+      + `<div class="kick-speed-sub">${k.estBall.low}〜${k.estBall.high}km/h ／ 足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'}m/s${k.estBall.note ? ' ／ ' + k.estBall.note : ''}</div>`
+      + '<div class="kick-speed-note">独自の計算式で推定した速度であり、実際の速度とはずれが生じます</div></div>';
   } else {
     html += `<div class="kick-speed"><div class="kick-speed-label">推定キック速度</div>`
       + '<div class="kick-speed-sub">この角度では判定できません（真横で撮ると出ます）</div></div>';

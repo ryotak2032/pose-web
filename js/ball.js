@@ -85,3 +85,194 @@ export function detectBall(img, opts = {}) {
 
 /* 自動検出をそのまま使ってよい信頼度か（未満ならタップ指定を促す） */
 export const BALL_CONF_OK = 0.62;
+
+/* =====================================================================
+ * 逆算検出: 「静止していたものがキックされて動き出す」変化から
+ * ボールを特定する（2026-12-12 ユーザー提案）。
+ *
+ * 静止画の見た目で探す detectBall は、背景のボール置き場のような
+ * 「ボールっぽい静止物」を拾ってしまう。逆算では、フレーム差分で
+ * 動きの塊を追跡し、速く大きく移動したトラック（=蹴られて飛んだ
+ * ボール）の開始位置を、動き出す前のボール位置として返す。
+ * 動き出し時刻 tMotion はインパクト時刻の強い手がかりになる。
+ *
+ * 入力: grayFrames = [{ t, gray: Uint8Array, w, h }]（時刻昇順）
+ * 戻り値: { x, y, r, confidence, tMotion } または null
+ * ===================================================================== */
+
+function motionComponents(mask, w, h) {
+  const seen = new Uint8Array(w * h);
+  const comps = [];
+  for (let s = 0; s < w * h; s++) {
+    if (!mask[s] || seen[s]) continue;
+    const stack = [s];
+    seen[s] = 1;
+    let n = 0, sx = 0, sy = 0;
+    let minX = w, maxX = 0, minY = h, maxY = 0;
+    while (stack.length) {
+      const c = stack.pop();
+      const cx = c % w, cy = Math.floor(c / w);
+      n++; sx += cx; sy += cy;
+      if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+      if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const ni = ny * w + nx;
+          if (mask[ni] && !seen[ni]) { seen[ni] = 1; stack.push(ni); }
+        }
+      }
+    }
+    comps.push({
+      n, cx: sx / n / w, cy: sy / n / h,
+      bw: (maxX - minX + 1) / w, bh: (maxY - minY + 1) / h,
+    });
+  }
+  return comps;
+}
+
+export function detectBallByMotion(grayFrames, opts = {}) {
+  if (!grayFrames || grayFrames.length < 6) return null;
+  const w = grayFrames[0].w, h = grayFrames[0].h;
+  if (!w || !h) return null;
+  const aspect = h / w;
+  const tracks = [];
+  for (let i = 1; i < grayFrames.length; i++) {
+    const prev = grayFrames[i - 1], cur = grayFrames[i];
+    if (cur.w !== w || cur.h !== h) continue;
+    const mask = new Uint8Array(w * h);
+    for (let p = 0; p < w * h; p++) {
+      if (Math.abs(cur.gray[p] - prev.gray[p]) > 28) mask[p] = 1;
+    }
+    // ボールらしい大きさの動きの塊だけを候補にする
+    // （人物全体は大きすぎるため除外される。脚先は残るが速度で落とす）
+    const cand = motionComponents(mask, w, h).filter((c) => {
+      const areaRatio = c.n / (w * h);
+      return areaRatio > 0.0002 && areaRatio < 0.02 && c.bh < 0.18 && c.bw < 0.18;
+    }).sort((a, b) => b.n - a.n);
+    const used = new Set();
+    for (const c of cand) {
+      let best = -1, bestD = Infinity;
+      for (let ti = 0; ti < tracks.length; ti++) {
+        if (used.has(ti)) continue;
+        const tr = tracks[ti];
+        const last = tr[tr.length - 1];
+        const gap = i - last.i;
+        if (gap < 1 || gap > 2) continue;
+        // 速度で次の位置を予測して近さを見る（速いボールでも追える）
+        let px = last.x, py = last.y;
+        if (tr.length >= 2) {
+          const p2 = tr[tr.length - 2];
+          const dt = Math.max(1, last.i - p2.i);
+          px += (last.x - p2.x) / dt * gap;
+          py += (last.y - p2.y) / dt * gap;
+        }
+        const d = Math.hypot(c.cx - px, (c.cy - py) * aspect);
+        if (d < bestD) { bestD = d; best = ti; }
+      }
+      if (best >= 0 && bestD < 0.14) {
+        tracks[best].push({ i, t: cur.t, x: c.cx, y: c.cy, n: c.n, bw: c.bw, bh: c.bh });
+        used.add(best);
+      } else {
+        tracks.push([{ i, t: cur.t, x: c.cx, y: c.cy, n: c.n, bw: c.bw, bh: c.bh }]);
+      }
+    }
+  }
+
+  let best = null;
+  for (const tr of tracks) {
+    if (tr.length < 4) continue;
+    const dur = tr[tr.length - 1].t - tr[0].t;
+    if (dur <= 0 || dur > 1.6) continue;
+    const disp = Math.hypot(
+      tr[tr.length - 1].x - tr[0].x,
+      (tr[tr.length - 1].y - tr[0].y) * aspect);
+    let path = 0;
+    for (let k = 1; k < tr.length; k++) {
+      path += Math.hypot(tr[k].x - tr[k - 1].x, (tr[k].y - tr[k - 1].y) * aspect);
+    }
+    const avgSpeed = path / dur; // 画面幅/秒
+    // 蹴られたボールは速く大きく移動する。脚先の動きは
+    // 移動量・平均速度ともこれより小さいことが多い。
+    if (disp < 0.15 || avgSpeed < 0.55) continue;
+    if (tr[0].y < 0.22) continue; // 画面上部から始まる動きは対象外
+    let score = disp * Math.min(avgSpeed, 2);
+    // 小さい塊ほどボールらしい（脚先・体の塊を落とす）
+    const medBw = tr.map((p) => p.bw || 0.05).sort((a, b) => a - b)[Math.floor(tr.length / 2)];
+    score *= 0.04 / (0.04 + medBw);
+    // 静止画検出の候補と開始位置が近ければ加点
+    // （背景のボール置き場は動き出さないため、ここで自然に落ちる）
+    if (opts.staticCandidates) {
+      for (const sc of opts.staticCandidates) {
+        const d = Math.hypot(tr[0].x - sc.x, (tr[0].y - sc.y) * aspect);
+        if (d < 0.09) { score += 0.18; break; }
+      }
+    }
+    if (!best || score > best.score) best = { tr, score, disp, avgSpeed };
+  }
+  if (!best) return null;
+
+  const tr = best.tr;
+  // 開始点は差分塊の重心（旧位置と新位置の中間付近）なので、
+  // 初速の半ステップ分だけ遡って動き出す前の位置とする
+  const dt01 = Math.max(0.001, tr[1].t - tr[0].t);
+  const vx = (tr[1].x - tr[0].x) / dt01;
+  const vy = (tr[1].y - tr[0].y) / dt01;
+  const x = Math.max(0, Math.min(1, tr[0].x - vx * dt01 * 0.2));
+  const y = Math.max(0, Math.min(1, tr[0].y - vy * dt01 * 0.2));
+  const areas = tr.map((p) => p.n).sort((a, b) => a - b);
+  const medArea = areas[Math.floor(areas.length / 2)];
+  const r = Math.max(0.012, Math.min(0.09, Math.sqrt(medArea / Math.PI) / w));
+  const confidence = Math.round(Math.min(0.95, 0.55 + best.score * 0.35) * 100) / 100;
+
+  // ボール直接追跡による速度: インパクト直後の数フレームを直線近似する。
+  // 最初の1点はモーションブラーで重心がずれるため除く。
+  // 速度近似はインパクト直後の数フレームだけ使う。奥行き方向へ
+  // 飛ぶと見かけの大きさが縮み、画面上の移動も実速度とずれるため。
+  const fitPts = (tr.length >= 5 ? tr.slice(1) : tr).slice(0, 6);
+  const linFit = (vals) => {
+    const n = fitPts.length;
+    const mt = fitPts.reduce((a, p) => a + p.t, 0) / n;
+    const mv = vals.reduce((a, v) => a + v, 0) / n;
+    let num = 0, den = 0;
+    fitPts.forEach((p, k) => { num += (p.t - mt) * (vals[k] - mv); den += (p.t - mt) ** 2; });
+    const slope = den > 0 ? num / den : 0;
+    const intercept = mv - slope * mt;
+    const residual = Math.sqrt(fitPts.reduce(
+      (a, p, k) => a + (vals[k] - (intercept + slope * p.t)) ** 2, 0) / n);
+    return { slope, residual };
+  };
+  const fitX = linFit(fitPts.map((p) => p.x));
+  const fitY = linFit(fitPts.map((p) => p.y * aspect));
+  const velocityNorm = Math.hypot(fitX.slope, fitY.slope); // 画面幅/秒
+  const fitResidual = Math.hypot(fitX.residual, fitY.residual);
+  // ボール径（画面幅比）: 飛翔中の差分塊の短い方の辺の中央値。
+  // 進行方向にはブラーで伸びるため、直交方向の大きさを使う。
+  const diams = tr.map((p) => Math.min(p.bw || 0, (p.bh || 0) * aspect))
+    .filter((d) => d > 0).sort((a, b) => a - b);
+  const diamNorm = diams.length ? diams[Math.floor(diams.length / 2)] : null;
+  // ボール径をスケール基準にした速度（5号球=直径約22cm、4号球=約20cm）
+  const ballDiameterCm = opts.ballDiameterCm || 22;
+  let ballSpeedMs = null;
+  if (diamNorm && diamNorm > 0.004 && velocityNorm > 0) {
+    const ms = velocityNorm / diamNorm * (ballDiameterCm / 100);
+    if (ms >= 3 && ms <= 45) ballSpeedMs = Math.round(ms * 10) / 10;
+  }
+  // 奥行き・魚眼の検出: 見かけのボール径が追跡中に大きく縮む、
+  // または軌道の直線近似残差が大きい場合は、画面奥へ飛んでいる
+  // （またはレンズ歪み）可能性が高い。その場合は速度を参考値として
+  // 幅を広げて表示する（analysis.js の combineBallSpeed）。
+  const diamAt = (p) => Math.min(p.bw || 0, (p.bh || 0) * aspect);
+  const head = tr.slice(0, Math.max(1, Math.floor(tr.length / 3))).map(diamAt).filter((d) => d > 0);
+  const tail = tr.slice(-Math.max(1, Math.floor(tr.length / 3))).map(diamAt).filter((d) => d > 0);
+  const med = (a) => a.length ? a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)] : null;
+  const diamHead = med(head), diamTail = med(tail);
+  const shrinkRatio = (diamHead && diamTail) ? diamTail / diamHead : 1;
+  const depthSuspected = shrinkRatio < 0.85 || fitResidual > 0.02;
+  return {
+    x, y, r, confidence, tMotion: tr[0].t,
+    trackFrames: tr.length, velocityNorm, fitResidual, diamNorm, ballSpeedMs,
+    shrinkRatio: Math.round(shrinkRatio * 100) / 100, depthSuspected,
+  };
+}

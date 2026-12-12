@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex">
 <title>Sprint &amp; Kick Form Analyzer｜スプリントとキックのフォーム分析</title>
-<link rel="stylesheet" href="css/style.css?v=0.2.7">
+<link rel="stylesheet" href="css/style.css?v=0.2.8">
 </head>
 <body>
 
@@ -53,11 +53,20 @@
           <label class="choice-chip"><input type="radio" name="angle" value="diag"><span>斜め後ろ</span></label>
           <label class="choice-chip"><input type="radio" name="angle" value="rear"><span>真後ろ</span></label>
         </div>
+        <span class="dl-note" id="angle-note">解析時に自動判定します。手で選ぶとその選択を優先します</span>
       </div>
       <div class="kick-setting-row">
         <label class="kick-setting-label" for="height-input">身長（cm）</label>
         <input type="number" id="height-input" min="100" max="220" step="1" placeholder="170" aria-label="身長（cm）">
         <span class="dl-note">速度と距離の換算に使います。未入力は170cm換算</span>
+      </div>
+      <div class="kick-setting-row">
+        <span class="kick-setting-label" id="ball-size-label">ボールの大きさ</span>
+        <div class="chip-group" role="radiogroup" aria-labelledby="ball-size-label">
+          <label class="choice-chip"><input type="radio" name="ball-size" value="20"><span>4号球</span></label>
+          <label class="choice-chip"><input type="radio" name="ball-size" value="22" checked><span>5号球</span></label>
+        </div>
+        <span class="dl-note">速度の換算基準に使います（5号球＝直径約22cm）</span>
       </div>
       <div class="kick-setting-row">
         <span class="kick-setting-label" id="side-label">蹴る足</span>
@@ -204,6 +213,6 @@
   </section>
 </main>
 <video id="src" muted playsinline></video>
-<script type="module" src="js/app.js?v=0.2.7"></script>
+<script type="module" src="js/app.js?v=0.2.8"></script>
 </body>
 </html>
