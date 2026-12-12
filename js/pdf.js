@@ -324,7 +324,7 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
   if (notes.length) {
     const rows = notes.map((n) => {
       const tone = n.chip === 'いい点' ? 'good' : n.chip === '悪い点' ? 'bad' : 'info';
-      const textW = innerW - chipWidth(ctx(), n.chip) - 28;
+      const textW = innerW - chipWidth(ctx(), (n.chip === 'いい点' || n.chip === '悪い点' ? '👍 ' : '') + n.chip) - 28;
       const lines = linesOf(ctx(), n.text, textW, FS.body, 500);
       return { n, tone, lines, h: Math.max(56, blockH(lines.length, FS.body)) };
     });
@@ -340,7 +340,8 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
         hairline(ctx(), MARGIN + CARD_PAD, cy, innerW);
         cy += 22;
       }
-      const cw = chip(ctx(), r.n.chip, MARGIN + CARD_PAD, cy, r.tone);
+      const chipIcon = r.n.chip === 'いい点' ? '👍 ' : r.n.chip === '悪い点' ? '🙅‍♂️ ' : '';
+      const cw = chip(ctx(), chipIcon + r.n.chip, MARGIN + CARD_PAD, cy, r.tone);
       const color = r.tone === 'good' ? T.good : r.tone === 'bad' ? T.bad : T.onSurface;
       r.lines.forEach((ln, li) => {
         text(ctx(), ln, MARGIN + CARD_PAD + cw + 28,
@@ -422,7 +423,7 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
       text(ctx(), ' km/h', vx, cy + 36,
         { size: 36, weight: 500, color: T.onPrimaryContainer });
       cy += 116;
-      text(ctx(), `${k.estBall.low}〜${k.estBall.high} km/h。独自の計算式で推定した速度であり、実際の速度とはずれが生じます`,
+      text(ctx(), `${k.estBall.low}〜${k.estBall.high} km/h`,
         MARGIN + 48, cy, { size: FS.small, color: T.onPrimaryContainer });
       cy += 48;
       text(ctx(), `足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'} m/s`,

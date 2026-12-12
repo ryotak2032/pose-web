@@ -795,11 +795,14 @@ function footSpeed(rows, side, fpsReal, direction = 1, forwardOnly = false, fpsS
 /* インパクト時刻の精密化。足速度ピークはボール接触の少し前に来るため、
  * ピークそのままだと「ボールに触れる前」の場面になることがある
  * （2026-12-12 iPhone実機指摘）。ボール位置が分かればつま先が最も
- * 近づくフレームを、なければ速度がピークから落ち始める直前を選ぶ。 */
+ * 近づくフレームを、なければ速度がピークから落ち始める直前を選ぶ。
+ * 逆算検出の動き出し時刻がある場合は、インパクト表示フレーム =
+ * 「ボールが動く前の最後のフレーム」（2026-12-12 ユーザー決定）。
+ * motionIdx はそのフレームのサンプル位置。 */
 export function refineImpact(rows, kick, imp, back, fpsSample, ball, videoW, videoH, kickSpeed, motionIdx = null) {
   const hi = Math.min(rows.length - 1, imp + Math.round(fpsSample * 0.13));
-  // ボールが動き出した時刻（逆算検出）が分かれば、それが接触の直後なので
-  // インパクトはその近傍に固定する。速度ピークだけだと接触前に寄る。
+  // ボールが動き出す前の最後のフレームが分かれば、インパクト表示は
+  // そこに固定する（ボール静止・足が接触した場面）。
   if (motionIdx !== null && isFinite(motionIdx)
     && motionIdx > back && Math.abs(motionIdx - imp) <= fpsSample * 0.35) {
     return Math.max(back + 1, Math.min(hi, Math.round(motionIdx)));
@@ -898,16 +901,22 @@ function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction
       if (both[i] > both[impacts[impacts.length - 1]]) impacts[impacts.length - 1] = i;
     } else impacts.push(i);
   }
-  // ボール動き出し時刻（逆算検出）に対応するサンプル位置
+  // ボール動き出し時刻（逆算検出）から、インパクト表示フレーム =
+  // 「ボールが動く前の最後のフレーム」のサンプル位置を求める
+  // （2026-12-12 ユーザー決定。動き出しフレーム自体はボールが
+  // すでに離れているため使わない）。
   let cueIdx = null;
   if (ballInfo && typeof ballInfo.motionTime === 'number' && isFinite(ballInfo.motionTime)) {
-    let bd = Infinity;
+    let lastBefore = null;
     rows.forEach((r, i) => {
       const t = typeof r.time_actual_s === 'number' ? r.time_actual_s : i / fpsSample;
-      const d = Math.abs(t - ballInfo.motionTime);
-      if (d < bd) { bd = d; cueIdx = i; }
+      if (t < ballInfo.motionTime - 1e-6) lastBefore = i;
     });
-    if (bd > 0.35) cueIdx = null;
+    if (lastBefore !== null) {
+      const t = typeof rows[lastBefore].time_actual_s === 'number'
+        ? rows[lastBefore].time_actual_s : lastBefore / fpsSample;
+      if (ballInfo.motionTime - t <= 0.35) cueIdx = lastBefore;
+    }
   }
   // 動き出しに近いインパクト候補があれば、それだけを対象にする
   let impactList = impacts;
@@ -1405,7 +1414,7 @@ function kickEventLines(kind, t, tm, angle) {
     if (tm.backswingKneeMin !== null) push('neutral', `${kj}膝の畳み ${Math.round(tm.backswingKneeMin)}°`);
   } else if (kind === 'impact') {
     if (gate('estSpeed') >= 2 && tm.estBall) {
-      push('neutral', `推定キック速度 約${tm.estBall.center}km/h（${tm.estBall.low}〜${tm.estBall.high}km/h）。独自の計算式で推定した速度であり、実際の速度とはずれが生じます`);
+      push('neutral', `推定キック速度 約${tm.estBall.center}km/h（${tm.estBall.low}〜${tm.estBall.high}km/h）`);
     }
     if (tm.swingSpeedMs !== null) {
       push('neutral', `足の速さ ${tm.swingSpeedMs.toFixed(1)}m/s（インパクト推定）`);
@@ -1416,7 +1425,7 @@ function kickEventLines(kind, t, tm, angle) {
       if (tm.impactKnee >= KICK.issue.impactKneeBentDeg) {
         push('good', `${kj}膝${Math.round(tm.impactKnee)}°、伸びて当たっている`);
       } else {
-        push('bad', `${kj}膝${Math.round(tm.impactKnee)}°、曲がったまま当たっている。膝と足首を固めて当てる`);
+        push('bad', `${kj}膝${Math.round(tm.impactKnee)}°、曲がったまま当たっている。膝を固めて当てる`);
       }
     }
     if (tm.impactAnkle !== null) {
@@ -1457,6 +1466,43 @@ export function historyDiff(current, prev) {
     }
   }
   return out;
+}
+
+/* インパクトの膝・足首課題の文面。片方だけが基準外のときは、その部位
+ * だけを名指しする（足首が良いのに「膝と足首を固めて」と言うと、
+ * 場面カードのいい点と矛盾するため。2026-12-12 ユーザー指摘）。 */
+export function impactSoftWording(kneeBad, ankleBad) {
+  if (kneeBad && ankleBad) {
+    return {
+      label: 'インパクトで膝・足首が曲がる（蹴り足が「軽い」）',
+      drill: '壁当てで膝・足首固定の反復',
+      point: '膝と足首を固めて当てる',
+      pointDesc: '当たる瞬間に膝や足首が曲がると、蹴り足が軽くなってボールに力が伝わりません。膝と足首を固めたまま、足全体でボールを捉えてください。',
+      guide: '膝と足首を固めて当てる',
+      checkCriterion: 'インパクト時膝・足首角度が前回より伸びる',
+      checkText: 'インパクト時膝角度・足首角度が前回より伸びているか',
+    };
+  }
+  if (kneeBad) {
+    return {
+      label: 'インパクトで膝が曲がる（蹴り足が「軽い」）',
+      drill: '壁当てで膝を伸ばして当てる反復',
+      point: '膝を固めて当てる',
+      pointDesc: '当たる瞬間に膝が曲がると、蹴り足が軽くなってボールに力が伝わりません。足首の固さは保てているので、膝を伸ばして固めたまま、足全体でボールを捉えてください。',
+      guide: '膝を固めて当てる',
+      checkCriterion: 'インパクト時膝角度が前回より伸びる',
+      checkText: 'インパクト時膝角度が前回より伸びているか',
+    };
+  }
+  return {
+    label: 'インパクトで足首が曲がる（蹴り足が「軽い」）',
+    drill: '壁当てで足首固定の反復',
+    point: '足首を固めて当てる',
+    pointDesc: '当たる瞬間に足首が負けると、蹴り足が軽くなってボールに力が伝わりません。膝の伸びは保てているので、足首を固めたまま、足全体でボールを捉えてください。',
+    guide: '足首を固めて当てる',
+    checkCriterion: 'インパクト時足首角度が前回より伸びる',
+    checkText: 'インパクト時足首角度が前回より伸びているか',
+  };
 }
 
 export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
@@ -1649,13 +1695,19 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
       valueText: chainTrial.metrics.chain.judgment
     });
   }
-  const softBad = (kickGate('impactKnee', angle) >= 1 && current.impactKnee !== null && current.impactKnee < I.impactKneeBentDeg) ||
-    (kickGate('impactAnkle', angle) >= 1 && current.impactAnkle !== null && current.impactAnkle < I.impactAnkleSoftDeg);
-  if (softBad) {
+  const kneeBad = kickGate('impactKnee', angle) >= 1
+    && current.impactKnee !== null && current.impactKnee < I.impactKneeBentDeg;
+  const ankleBad = kickGate('impactAnkle', angle) >= 1
+    && current.impactAnkle !== null && current.impactAnkle < I.impactAnkleSoftDeg;
+  if (kneeBad || ankleBad) {
+    const parts = [];
+    if (kneeBad) parts.push(`膝 ${Math.round(current.impactKnee)}°`);
+    if (ankleBad) parts.push(`足首 ${Math.round(current.impactAnkle)}°`);
     found.push({
       ...byId('kick_impact_soft'),
+      ...impactSoftWording(kneeBad, ankleBad),
       prio: 3,
-      valueText: `インパクト時 膝 ${current.impactKnee === null? '—': Math.round(current.impactKnee) + '°'} / 足首 ${current.impactAnkle === null? '—': Math.round(current.impactAnkle) + '°'}`
+      valueText: `インパクト時 ${parts.join(' / ')}`
     });
   }
   if (kickGate('lastStepSpeed', angle) >= 1 && current.lastStepSpeed !== null &&

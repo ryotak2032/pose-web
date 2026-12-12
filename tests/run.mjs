@@ -3,7 +3,7 @@
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
-import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot } from '../js/analysis.js';
+import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot, impactSoftWording } from '../js/analysis.js';
 import { detectBall, detectBallByMotion, isPlausibleBall } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
@@ -960,6 +960,36 @@ console.log('[ball motion reverse detection]');
   }));
   const impM = refineImpact(rows, 'right', 50, 40, 30, null, 1000, 1000, null, 54);
   ok(impM === 54, 'impact fixed to ball motion start', String(impM));
+  // インパクト定義: 表示フレームはボールが動く前の最後のフレーム
+  ok(found && found.tImpactFrame < found.tMotion
+    && Math.abs(found.tImpactFrame - (1.0 - 1 / 30)) < 0.04
+    && found.tImpact > found.tImpactFrame && found.tImpact < found.tMotion,
+    'impact frame is last frame before ball motion', JSON.stringify(found));
+  // 人物領域マスク: 速く動く脚先の塊があっても、人物矩形を消せば
+  // 残ったボールだけが同定される
+  const frames2 = [];
+  for (let i = 0; i < 60; i++) {
+    const gray = new Uint8Array(W * H).fill(60);
+    const draw = (cx, cy, r, v) => {
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if ((x - cx * W) ** 2 + (y - cy * H) ** 2 < (r * W) ** 2) gray[y * W + x] = v;
+      }
+    };
+    const t = i / fps;
+    // 人物（脚先）が左から速く横切る
+    draw(0.1 + t * 0.45, 0.45, 0.035, 200);
+    if (t < 1.0) draw(0.4, 0.6, 0.025, 230);
+    else draw(0.4 + (t - 1.0) * 1.2, 0.6 - (t - 1.0) * 0.35, 0.025, 230);
+    frames2.push({ t, gray, w: W, h: H });
+  }
+  const personBoxes = frames2.map((f) => ({
+    t: f.t, x0: 0.1 + f.t * 0.45 - 0.06, x1: 0.1 + f.t * 0.45 + 0.06,
+    y0: 0.15, y1: 0.52,
+  }));
+  const masked = detectBallByMotion(frames2, { personBoxes });
+  ok(masked && masked.personMasked
+    && Math.abs(masked.x - 0.4) < 0.06 && Math.abs(masked.y - 0.6) < 0.07,
+    'person mask isolates ball from moving person', JSON.stringify(masked));
 }
 
 console.log('[combined ball speed]');
@@ -989,11 +1019,24 @@ console.log('[perfect form / maintain]');
   });
   ok(txt.includes('大きな課題なし'), 'notion: no invented issue when form is good');
   ok(!txt.includes('課題1位'), 'notion: no top issue field when maintain');
-  ok(txt.includes('独自の計算式で推定した速度であり、実際の速度とはずれが生じます'),
-    'notion: speed disclaimer present');
+  ok(!txt.includes('独自の計算式'),
+    'notion: speed disclaimer removed (user decision)');
   const widened = combineBallSpeed({ center: 73, low: 70, high: 79 }, 18.7, { depthSuspected: true });
   ok(widened && widened.note && widened.low < 64 && widened.high > 77,
     'depth suspected widens range with note', JSON.stringify(widened));
+}
+
+console.log('[impact soft wording consistency]');
+{
+  const kneeOnly = impactSoftWording(true, false);
+  ok(kneeOnly.point === '膝を固めて当てる' && !kneeOnly.label.includes('足首が曲がる'),
+    'knee bad / ankle good: cue names knee only', JSON.stringify(kneeOnly));
+  const ankleOnly = impactSoftWording(false, true);
+  ok(ankleOnly.point === '足首を固めて当てる',
+    'ankle bad / knee good: cue names ankle only', JSON.stringify(ankleOnly));
+  const both = impactSoftWording(true, true);
+  ok(both.point === '膝と足首を固めて当てる',
+    'both bad: combined cue', JSON.stringify(both));
 }
 
 console.log('[camera angle auto]');

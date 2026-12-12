@@ -191,7 +191,7 @@ function renderKickSummary(result) {
     html += `<div class="kick-speed"><div class="kick-speed-label">推定キック速度（暫定換算）</div>`
       + `<div class="kick-speed-value">約${k.estBall.center}<span class="kick-speed-unit">km/h</span></div>`
       + `<div class="kick-speed-sub">${k.estBall.low}〜${k.estBall.high}km/h ／ 足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'}m/s${k.estBall.note ? ' ／ ' + k.estBall.note : ''}</div>`
-      + '<div class="kick-speed-note">独自の計算式で推定した速度であり、実際の速度とはずれが生じます</div></div>';
+      + '</div>';
   } else {
     html += `<div class="kick-speed"><div class="kick-speed-label">推定キック速度</div>`
       + '<div class="kick-speed-sub">この角度では判定できません（真横で撮ると出ます）</div></div>';
@@ -236,7 +236,8 @@ function renderKickSummary(result) {
 export function renderNotes(el, notes, guidance) {
   let html = notes.map((n) => {
     const tone = n.chip === 'いい点' ? ' tone-good' : n.chip === '悪い点' ? ' tone-bad' : '';
-    return `<div class="note-line${tone}"><span class="chip${tone}">${n.chip}</span>${n.text}</div>`;
+    const icon = n.chip === 'いい点' ? '👍 ' : n.chip === '悪い点' ? '🙅‍♂️ ' : '';
+    return `<div class="note-line${tone}"><span class="chip${tone}">${icon}${n.chip}</span>${n.text}</div>`;
   }).join('');
   // 試すドリルと、次回チェックする数値（課題→ドリル→意識ポイント→次回チェック）
   if (guidance && guidance.issues && guidance.issues.length) {
@@ -329,7 +330,7 @@ export async function renderEvents(el, events, metricFn, getKeyframe) {
     const tones = ev.lineTones || [];
     body.innerHTML = `<h3>${ev.label} <span style="color:var(--muted);font-size:12px">${ev.timeS.toFixed(1)}秒</span></h3>`
       + '<ul class="ev-lines">' + ev.lines.map((l, i) =>
-        `<li class="tone-${tones[i] || 'neutral'}">${l}</li>`).join('') + '</ul>' + table;
+        `<li class="tone-${tones[i] || 'neutral'}">${tones[i] === 'good' ? '👍 ' : tones[i] === 'bad' ? '🙅‍♂️ ' : ''}${l}</li>`).join('') + '</ul>' + table;
     card.appendChild(body);
     el.appendChild(card);
     // キーフレーム描画（人物周辺クロップ + 骨格）
@@ -570,7 +571,8 @@ function rr(ctx, x, y, w, h, r) {
 
 function panelChip(ctx, x, y, text, color) {
   ctx.font = `600 16px ${FONT_STACK}`;
-  const w = ctx.measureText(text).width + 36;
+  const iconW = (text === 'いい点' || text === '悪い点' || text === '改善点') ? 24 : 0;
+  const w = ctx.measureText(text).width + 36 + iconW;
   const bg = text === 'いい点' ? GOOD_BG : text === '悪い点' ? BAD_BG : PRIMARY_CONTAINER;
   const fg = text === 'いい点' ? '#0D4D20' : text === '悪い点' ? '#7A1A14' : '#041E49';
   ctx.fillStyle = bg;
@@ -581,7 +583,8 @@ function panelChip(ctx, x, y, text, color) {
   ctx.beginPath(); ctx.arc(x + 15, y + 14, 4.5, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = fg;
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, x + 26, y + 15);
+  const icon = text === 'いい点' ? '👍 ' : (text === '悪い点' || text === '改善点') ? '🙅‍♂️ ' : '';
+  ctx.fillText(icon + text, x + 26, y + 15);
   ctx.textBaseline = 'alphabetic';
   return w;
 }

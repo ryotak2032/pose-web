@@ -100,9 +100,6 @@ export function buildNotionText({ mode, result, fileName, date = new Date() }) {
   lines.push('');
   lines.push('### プロパティ転記用');
   for (const [k, v] of fields) lines.push(`- ${k}：${v}`);
-  if (mode === 'kick' && m.ballSpeedKmh !== null && m.ballSpeedKmh !== undefined) {
-    lines.push('※推定球速は独自の計算式で推定した速度であり、実際の速度とはずれが生じます');
-  }
   lines.push('');
   lines.push('### 課題の順位');
   if (!issues.length) lines.push('- 大きな課題なし（主要な数値は目安内）');
@@ -140,8 +137,8 @@ export function buildNotionText({ mode, result, fileName, date = new Date() }) {
   const notes = result.notes || [];
   if (notes.length) {
     lines.push('');
-    lines.push('### いい点・悪い点');
-    for (const n of notes) lines.push(`- ${n.chip}：${n.text}`);
+    lines.push('### 👍 いい点・🙅‍♂️ 悪い点');
+    for (const n of notes) lines.push(`- ${n.chip === 'いい点' ? '👍 ' : n.chip === '悪い点' ? '🙅‍♂️ ' : ''}${n.chip}：${n.text}`);
   }
   return lines.join('\n');
 }

@@ -624,4 +624,5 @@ export async function scanGrayFrames(video, opts = {}) {
 }
 
 /* Web版にはサーバーがないため常に null（ローカル版で実装） */
+export const IS_LOCAL = false;
 export async function detectBallByServer() { return null; }

@@ -132,12 +132,36 @@ function motionComponents(mask, w, h) {
   return comps;
 }
 
-export function detectBallByMotion(grayFrames, opts = {}) {
-  if (!grayFrames || grayFrames.length < 6) return null;
+/* 人物領域マスク: 動くものは人物とボールだけなので、骨格推定の
+ * ランドマーク外接矩形（少し広げたもの）を差分から消せば、残った
+ * 速い塊がボールになる（2026-12-12 ユーザー提案）。
+ * personBoxes = [{ t, x0, y0, x1, y1 }]（正規化座標）。
+ * ただしインパクト直後のボールは人物矩形の中にあるため、マスク版は
+ * 「どのトラックがボールか」の同定に使い、位置・時刻はマスクなし版の
+ * 対応トラック（開始点まで遡れる）から取る。 */
+function expandedBox(b) {
+  const bw = Math.max(0.01, b.x1 - b.x0), bh = Math.max(0.01, b.y1 - b.y0);
+  return {
+    x0: Math.max(0, b.x0 - bw * 0.35 - 0.015),
+    x1: Math.min(1, b.x1 + bw * 0.35 + 0.015),
+    y0: Math.max(0, b.y0 - bh * 0.08 - 0.01),
+    y1: Math.min(1, b.y1 + bh * 0.03 + 0.005),
+  };
+}
+
+function buildMotionTracks(grayFrames, personBoxes) {
   const w = grayFrames[0].w, h = grayFrames[0].h;
-  if (!w || !h) return null;
   const aspect = h / w;
   const tracks = [];
+  const boxAt = (t) => {
+    if (!personBoxes || !personBoxes.length) return null;
+    let best = null, bd = Infinity;
+    for (const b of personBoxes) {
+      const d = Math.abs(b.t - t);
+      if (d < bd) { bd = d; best = b; }
+    }
+    return bd <= 0.25 ? expandedBox(best) : null;
+  };
   for (let i = 1; i < grayFrames.length; i++) {
     const prev = grayFrames[i - 1], cur = grayFrames[i];
     if (cur.w !== w || cur.h !== h) continue;
@@ -145,8 +169,16 @@ export function detectBallByMotion(grayFrames, opts = {}) {
     for (let p = 0; p < w * h; p++) {
       if (Math.abs(cur.gray[p] - prev.gray[p]) > 28) mask[p] = 1;
     }
-    // ボールらしい大きさの動きの塊だけを候補にする
-    // （人物全体は大きすぎるため除外される。脚先は残るが速度で落とす）
+    if (personBoxes && personBoxes.length) {
+      for (const b of [boxAt(prev.t), boxAt(cur.t)]) {
+        if (!b) continue;
+        const x0 = Math.floor(b.x0 * w), x1 = Math.ceil(b.x1 * w);
+        const y0 = Math.floor(b.y0 * h), y1 = Math.ceil(b.y1 * h);
+        for (let yy = Math.max(0, y0); yy < Math.min(h, y1); yy++) {
+          mask.fill(0, yy * w + Math.max(0, x0), yy * w + Math.min(w, x1));
+        }
+      }
+    }
     const cand = motionComponents(mask, w, h).filter((c) => {
       const areaRatio = c.n / (w * h);
       return areaRatio > 0.0002 && areaRatio < 0.02 && c.bh < 0.18 && c.bw < 0.18;
@@ -160,7 +192,6 @@ export function detectBallByMotion(grayFrames, opts = {}) {
         const last = tr[tr.length - 1];
         const gap = i - last.i;
         if (gap < 1 || gap > 2) continue;
-        // 速度で次の位置を予測して近さを見る（速いボールでも追える）
         let px = last.x, py = last.y;
         if (tr.length >= 2) {
           const p2 = tr[tr.length - 2];
@@ -179,7 +210,10 @@ export function detectBallByMotion(grayFrames, opts = {}) {
       }
     }
   }
+  return tracks;
+}
 
+function scoreMotionTracks(tracks, aspect, opts) {
   let best = null;
   for (const tr of tracks) {
     if (tr.length < 4) continue;
@@ -192,17 +226,12 @@ export function detectBallByMotion(grayFrames, opts = {}) {
     for (let k = 1; k < tr.length; k++) {
       path += Math.hypot(tr[k].x - tr[k - 1].x, (tr[k].y - tr[k - 1].y) * aspect);
     }
-    const avgSpeed = path / dur; // 画面幅/秒
-    // 蹴られたボールは速く大きく移動する。脚先の動きは
-    // 移動量・平均速度ともこれより小さいことが多い。
+    const avgSpeed = path / dur;
     if (disp < 0.15 || avgSpeed < 0.55) continue;
-    if (tr[0].y < 0.22) continue; // 画面上部から始まる動きは対象外
+    if (tr[0].y < 0.22) continue;
     let score = disp * Math.min(avgSpeed, 2);
-    // 小さい塊ほどボールらしい（脚先・体の塊を落とす）
     const medBw = tr.map((p) => p.bw || 0.05).sort((a, b) => a - b)[Math.floor(tr.length / 2)];
     score *= 0.04 / (0.04 + medBw);
-    // 静止画検出の候補と開始位置が近ければ加点
-    // （背景のボール置き場は動き出さないため、ここで自然に落ちる）
     if (opts.staticCandidates) {
       for (const sc of opts.staticCandidates) {
         const d = Math.hypot(tr[0].x - sc.x, (tr[0].y - sc.y) * aspect);
@@ -211,6 +240,48 @@ export function detectBallByMotion(grayFrames, opts = {}) {
     }
     if (!best || score > best.score) best = { tr, score, disp, avgSpeed };
   }
+  return best;
+}
+
+export function detectBallByMotion(grayFrames, opts = {}) {
+  if (!grayFrames || grayFrames.length < 6) return null;
+  const w = grayFrames[0].w, h = grayFrames[0].h;
+  if (!w || !h) return null;
+  const aspect = h / w;
+  const plainTracks = buildMotionTracks(grayFrames, null);
+  let best = null;
+  let personMasked = false;
+  if (opts.personBoxes && opts.personBoxes.length) {
+    const maskedBest = scoreMotionTracks(
+      buildMotionTracks(grayFrames, opts.personBoxes), aspect, opts);
+    if (maskedBest) {
+      personMasked = true;
+      let match = null, matchHits = 0;
+      const m0 = maskedBest.tr[0], m1 = maskedBest.tr[maskedBest.tr.length - 1];
+      const mvx = m1.x - m0.x, mvy = (m1.y - m0.y) * aspect;
+      for (const tr of plainTracks) {
+        let hits = 0;
+        for (const p of maskedBest.tr) {
+          if (tr.some((q) => Math.abs(q.t - p.t) <= 0.08
+            && Math.hypot(q.x - p.x, (q.y - p.y) * aspect) < 0.04)) hits++;
+        }
+        if (hits < 2 || tr[0].t > m0.t + 0.15) continue;
+        // 進行方向が合わないトラック（人物がボールの前を横切った等）は除く
+        const near = tr.filter((q) => q.t >= m0.t - 0.08 && q.t <= m1.t + 0.08);
+        if (near.length >= 2) {
+          const vx = near[near.length - 1].x - near[0].x;
+          const vy = (near[near.length - 1].y - near[0].y) * aspect;
+          const cos = (vx * mvx + vy * mvy)
+            / (Math.hypot(vx, vy) * Math.hypot(mvx, mvy) || 1);
+          if (cos < 0.5) continue;
+        }
+        if (hits > matchHits) { matchHits = hits; match = tr; }
+      }
+      best = (match && matchHits >= 2)
+        ? { ...maskedBest, tr: match } : maskedBest;
+    }
+  }
+  if (!best) best = scoreMotionTracks(plainTracks, aspect, opts);
   if (!best) return null;
 
   const tr = best.tr;
@@ -270,8 +341,14 @@ export function detectBallByMotion(grayFrames, opts = {}) {
   const diamHead = med(head), diamTail = med(tail);
   const shrinkRatio = (diamHead && diamTail) ? diamTail / diamHead : 1;
   const depthSuspected = shrinkRatio < 0.85 || fitResidual > 0.02;
+  // インパクト定義（2026-12-12 ユーザー決定）: 表示フレームは
+  // 「ボールが動く前の最後のフレーム」、インパクト時刻はそのフレームと
+  // 最初の動きフレームの境界。tMotion は最初の動きフレーム時刻。
+  const tMotion = tr[0].t;
+  const tImpactFrame = tr[0].i > 0 ? grayFrames[tr[0].i - 1].t : tMotion;
   return {
-    x, y, r, confidence, tMotion: tr[0].t,
+    x, y, r, confidence, tMotion, tImpactFrame,
+    tImpact: (tImpactFrame + tMotion) / 2, personMasked,
     trackFrames: tr.length, velocityNorm, fitResidual, diamNorm, ballSpeedMs,
     shrinkRatio: Math.round(shrinkRatio * 100) / 100, depthSuspected,
   };
