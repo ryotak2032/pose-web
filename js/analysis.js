@@ -1198,18 +1198,12 @@ function kickEventLines(kind, t, tm, angle) {
     } else if (gate('supportShin') < 0) {
       push('neutral', 'この角度では軸足のすねは判定できません');
     }
+    // 軸足距離は参考表示のみ（誤差が大きく、良し悪しは弾道の意図で変わるため判定しない）
     if (tm.supportAP !== null && gate('supportAP') >= 1) {
-      if (tm.supportAP < KICK.issue.supportBehindCm) {
-        push('bad', `軸足はボールより${Math.abs(tm.supportAP)}cm手前。後ろに置かず真横に置く`);
-      } else {
-        push('good', `軸足の前後位置 ${tm.supportAP >= 0 ? '+' : ''}${tm.supportAP}cm（正=奥）。ボールの真横に置けている`);
-      }
-    } else if (tm.supportLat !== null && gate('supportLat') >= 1) {
-      if (tm.supportLat > KICK.issue.supportLatFarCm) {
-        push('bad', `軸足の横距離 ${tm.supportLat}cm、ボールから離れている。真横に杭を打つ`);
-      } else {
-        push('good', `軸足の横距離 ${tm.supportLat}cm。ボールの真横に置けている`);
-      }
+      push('neutral', `軸足の前後位置 ${tm.supportAP >= 0 ? '+' : ''}${tm.supportAP}cm（参考・正=奥）`);
+    }
+    if (tm.supportLat !== null && gate('supportLat') >= 1) {
+      push('neutral', `軸足の横距離 ${tm.supportLat}cm（参考）`);
     }
     if (tm.supportKneePlant !== null) {
       push('neutral', `軸足膝${Math.round(tm.supportKneePlant)}°（接地時）。接地直前に膝を伸ばしてブレーキをかける`);
@@ -1405,8 +1399,8 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     // [key, label, unit, gateKey, note]
     ['lastStepSpeed', '最後の一歩の速さ（主指標）', 'm/s', 'lastStepSpeed', '変化で見る'],
     ['supportShin', '軸足のすね角度（接地時・主指標）', '°', 'supportShin', '正=後ろ倒れ（ブレーキ）'],
-    ['supportAP', '軸足の前後位置（ボール中心比）', 'cm', 'supportAP', '正=奥。真横〜やや前が方向性（暫定）'],
-    ['supportLat', '軸足の横距離（外側〜ボール中心）', 'cm', 'supportLat', '変化で見る'],
+    ['supportAP', '軸足の前後位置（参考）', 'cm', 'supportAP', '参考：正=奥。弾道の意図で良し悪しが変わるため判定しません'],
+    ['supportLat', '軸足の横距離（参考）', 'cm', 'supportLat', '参考：弾道の意図で良し悪しが変わるため判定しません'],
     ['supportKneePlant', '軸足膝（接地時）', '°', 'supportKnee', '変化で見る'],
     ['supportKneeImpact', '軸足膝（インパクト時）', '°', 'supportKnee', '接地時より曲がる方向が参考（暫定）'],
     ['supportSink', '軸足の沈み込み量（補助）', '°', 'supportSink', '変化で見る'],
@@ -1432,7 +1426,7 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
       note,
       holdText,
       diff: (key in diff) ? diff[key] : null,
-      reference: level === 0 || level === 1,
+      reference: level === 0 || level === 1 || key === 'supportAP' || key === 'supportLat',
     };
   });
 
@@ -1464,21 +1458,12 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
       valueText: chainTrial.metrics.chain.judgment
     });
   }
-  const posBad = (kickGate('supportAP', angle) >= 1 && current.supportAP !== null && current.supportAP < I.supportBehindCm) ||
-    (kickGate('supportLat', angle) >= 1 && current.supportLat !== null && current.supportLat > I.supportLatFarCm);
-  if (ballKnown && posBad) {
-    found.push({
-      ...byId('kick_support_position'),
-      prio: 3,
-      valueText: `軸足位置 前後 ${current.supportAP === null? '—': current.supportAP + 'cm'} / 横 ${current.supportLat === null? '—': current.supportLat + 'cm'}`
-    });
-  }
   const softBad = (kickGate('impactKnee', angle) >= 1 && current.impactKnee !== null && current.impactKnee < I.impactKneeBentDeg) ||
     (kickGate('impactAnkle', angle) >= 1 && current.impactAnkle !== null && current.impactAnkle < I.impactAnkleSoftDeg);
   if (softBad) {
     found.push({
       ...byId('kick_impact_soft'),
-      prio: 4,
+      prio: 3,
       valueText: `インパクト時 膝 ${current.impactKnee === null? '—': Math.round(current.impactKnee) + '°'} / 足首 ${current.impactAnkle === null? '—': Math.round(current.impactAnkle) + '°'}`
     });
   }
@@ -1486,7 +1471,7 @@ export function analyzeKick(rows, fpsSample, fpsReal, opts = {}) {
     current.lastStepSpeed < I.lastStepSlowMs) {
     found.push({
       ...byId('kick_last_step_slow'),
-      prio: 5,
+      prio: 4,
       valueText: `最後の一歩の速さ ${current.lastStepSpeed.toFixed(1)}m/s`
     });
   }

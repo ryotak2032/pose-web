@@ -53,7 +53,7 @@ function kickMetrics(result) {
       pelvisTilt: k.pelvisTilt ?? null,
       chainPeaks: k.chain ? k.chain.peaks : null,
       summary: (result.summaryRows || []).map((r) => ({
-        label: r.label, value: r.value, diff: r.diff, unit: r.unit,
+        label: r.label, value: r.value, diff: r.diff, unit: r.unit, reference: !!r.reference,
       })),
     },
   };
@@ -131,7 +131,7 @@ export function buildNotionText({ mode, result, fileName, date = new Date() }) {
     for (const r of result.summaryRows || []) {
       const diff = r.diff === null || r.diff === undefined ? '—'
         : (r.diff > 0 ? '+' : '') + r.diff + (r.unit || '');
-      lines.push(`| ${r.label} | ${r.holdText || fmtVal(r.value, r.unit)} | 前回比 ${diff} |`);
+      lines.push(`| ${r.label} | ${r.holdText || fmtVal(r.value, r.unit) + (r.reference ? '（参考・判定なし）' : '')} | 前回比 ${diff} |`);
     }
   }
   const notes = result.notes || [];

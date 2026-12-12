@@ -244,13 +244,17 @@ function kickFrames(n = 90) {
   const resB = analyzeKick(rows, 30, 30, { segments: segs, direction: 1, angle: 'side', heightCm: 170, heightProvided: true, videoW: 1000, videoH: 1000, ball: { x: 0.50, y: 0.85, r: 0.03 }, ballSource: 'tap' });
   const apRowB = resB.summaryRows.find((r) => r.key === 'supportAP');
   ok(apRowB.value !== null && !apRowB.holdText, 'support AP measured with ball', JSON.stringify(apRowB));
+  ok(apRowB.reference === true && apRowB.label.includes('参考') && apRowB.note.includes('判定しません'), 'support AP labeled reference, no judgment', JSON.stringify(apRowB));
+  ok(!resB.guidance.issues.some((g) => g.id === 'kick_support_position'), 'support position not an issue');
+  const contactEv = resB.events.find((e) => e.label.startsWith('軸足接地'));
+  ok(contactEv.lines.every((l, i) => !l.includes('軸足の前後位置') || contactEv.lineTones[i] === 'neutral'), 'support distance comment is neutral', JSON.stringify(contactEv));
   // 真後ろ: 速度とすねは判定不可、横距離は判定対象
   const resR = analyzeKick(rows, 30, 30, { segments: segs, direction: 1, angle: 'rear', heightCm: 170, videoW: 1000, videoH: 1000, ball: { x: 0.50, y: 0.85, r: 0.03 }, ballSource: 'tap' });
   ok(resR.kick.estBall === null, 'no estimated speed from rear view');
   const shinRowR = resR.summaryRows.find((r) => r.key === 'supportShin');
   ok(shinRowR.holdText === 'この角度では判定できません', 'shin not judged from rear', shinRowR.holdText);
   const latRowR = resR.summaryRows.find((r) => r.key === 'supportLat');
-  ok(latRowR.value !== null && latRowR.level === 2, 'lateral distance judged from rear', JSON.stringify(latRowR));
+  ok(latRowR.value !== null && latRowR.level === 1 && latRowR.reference === true, 'lateral distance reference-only from rear', JSON.stringify(latRowR));
   // 前回比: 同じ側の前回記録との差
   const prev = { date: '2026-12-01T00:00:00.000Z', side: 'right', metrics: { ...res.historyEntry.metrics, lastStepSpeed: (res.historyEntry.metrics.lastStepSpeed || 0) - 0.5 } };
   const resP = analyzeKick(rows, 30, 30, { segments: segs, direction: 1, angle: 'side', heightCm: 170, videoW: 1000, videoH: 1000, prevEntry: prev });
@@ -600,7 +604,8 @@ console.log('[kick] speed / gating / history / ball');
   ok(kickGate('estSpeed', 'side') === 2 && kickGate('estSpeed', 'diag') === -1 && kickGate('estSpeed', 'rear') === -1,
     'estimated speed only from side');
   ok(kickGate('supportShin', 'side') === 2 && kickGate('supportShin', 'rear') === -1, 'shin not from rear');
-  ok(kickGate('supportLat', 'side') === -1 && kickGate('supportLat', 'rear') === 2, 'lateral only diag/rear');
+  ok(kickGate('supportLat', 'side') === -1 && kickGate('supportLat', 'rear') === 1, 'lateral reference-only diag/rear');
+  ok(kickGate('supportAP', 'side') === 1, 'support AP reference-only');
   ok(kickGate('lastStepSpeed', 'side') === 2 && kickGate('lastStepSpeed', 'rear') === 0, 'last-step speed rear is display-only');
 
   // 履歴: 同じ動画の再解析は置き換え、同じ側の前回を取る

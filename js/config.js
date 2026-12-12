@@ -18,7 +18,7 @@
  * ===================================================================== */
 
 export const APP = {
-  version: '0.2.6',
+  version: '0.2.7',
   // 動画のサンプリング間隔（秒）。1/30 = 30fps相当でフレームを取り込む
   sampleStepSec: 1 / 30,
   // 判定の許容誤差（°）。目安からこの範囲内なら「目安内」として扱う
@@ -243,8 +243,8 @@ export const KICK = {
   gating: {
     lastStepSpeed:   { side: 2, diag: 1, rear: 0 },
     supportShin:     { side: 2, diag: 1, rear: -1 },
-    supportAP:       { side: 2, diag: 1, rear: -1 },
-    supportLat:      { side: -1, diag: 1, rear: 2 },
+    supportAP:       { side: 1, diag: 1, rear: -1 }, // 参考表示のみ（判定しない）
+    supportLat:      { side: -1, diag: 1, rear: 1 }, // 参考表示のみ（判定しない）
     backswing:       { side: 2, diag: 1, rear: -1 },
     impactKnee:      { side: 2, diag: 0, rear: -1 },
     impactAnkle:     { side: 2, diag: 1, rear: 0 },
@@ -283,8 +283,6 @@ export const KICK = {
   issue: {
     lastStepSlowMs: 2.0,     // 最後の一歩の速さがこれ未満で課題候補（暫定）
     shinForwardDeg: 0,       // 軸足のすねがこれ未満（前に倒れている）で課題（方向性）
-    supportBehindCm: -10,    // 軸足がボールよりこれより後ろで課題（方向性）
-    supportLatFarCm: 45,     // 軸足の横距離がこれ超で課題候補（暫定）
     impactKneeBentDeg: 145,  // インパクト時膝がこれ未満で課題候補（暫定）
     impactAnkleSoftDeg: 130, // インパクト時足首がこれ未満で課題候補（暫定）
   },
@@ -295,7 +293,6 @@ export const KICK = {
     'ボールを押し出す／擦り上げる意識',
     '蹴った後に体ごと前に進む意識',
     'フォロースルーを意識して作る',
-    '軸足をボールより後ろ（手前）に置く',
   ],
   // 課題→おすすめドリル→意識ポイント暫定表（仕様§8。すべて暫定）
   issues: [
@@ -318,16 +315,6 @@ export const KICK = {
       dont: '軸足を抜く／蹴った後に体ごと前に進む',
       checkMetric: 'supportShin', checkCriterion: '軸足のすね角度が前回より後ろ倒れになる',
       checkText: '軸足接地時のすね角度が前回より後ろ倒れになっているか',
-    },
-    {
-      id: 'kick_support_position', label: '軸足がボールから離れる／後ろに置いてしまう',
-      drill: '軸足位置にマーカーを置く反復',
-      point: '軸足はボールの真横に置く',
-      pointDesc: '軸足が後ろや横に離れると、ボールへの当たりが安定せず力も逃げます。毎回ボールの真横に、杭を打つように軸足を置いてください。',
-      guide: '軸足をボールの真横に置く',
-      dont: '軸足を後ろに置く／横に離してスペースを作る',
-      checkMetric: 'supportAP', checkCriterion: '軸足の前後位置がボールの横に近づく',
-      checkText: '軸足の前後・横距離が前回よりボールの横に近づいているか',
     },
     {
       id: 'kick_impact_soft', label: 'インパクトで膝・足首が曲がる（蹴り足が「軽い」）',
@@ -355,7 +342,7 @@ export const KICK = {
     drill: '今のキックを反復し、再現性を高める',
     point: '最後の一歩とブレーキを毎回同じに',
     pointDesc: '大きな崩れはありません。最後の一歩の速さと軸足のブレーキを、毎回同じ形で再現できるようにしてください。',
-    guide: '軸足をボールの真横に置き、すねを後ろに倒す',
+    guide: '軸足のすねを後ろに倒してブレーキをかける',
     dont: 'フォロースルーを意識して作る',
     checkMetric: 'lastStepSpeed', checkCriterion: '主指標のばらつきが減る',
     checkText: '最後の一歩の速さと軸足のすね角度のばらつきが前回より減っているか',
