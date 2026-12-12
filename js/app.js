@@ -10,10 +10,10 @@
  * ドロップゾーンとは別に追加で表示する。
  * ===================================================================== */
 import { APP, KICK, parseModeParam, analysisProgressPct } from './config.js';
-import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, isBlackFrame, waitPresentedFrame, scanGrayFrames } from './pose.js';
+import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, isBlackFrame, waitPresentedFrame, scanGrayFrames, detectBallByServer } from './pose.js';
 import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js';
 import { movingSegments, analyzeSprint, classifyCameraAngle, analyzeKick, appendHistory, previousSameSide } from './analysis.js';
-import { detectBall, detectBallByMotion, BALL_CONF_OK } from './ball.js';
+import { detectBall, detectBallByMotion, isPlausibleBall, BALL_CONF_OK } from './ball.js';
 import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js';
 import { detectFpsFromFile, snapFps, effectiveSampleFps } from './fps.js';
 import { drawReportPages, canvasesToPdfBlob, pdfFilename } from './pdf.js';
@@ -351,15 +351,22 @@ async function prepareBallPanel() {
     const fileAtStart = selectedFile;
     try {
       $('ball-status').textContent = 'ボールの動きから位置を探しています…';
-      const gray = await scanGrayFrames(ballVideo);
-      if (token !== ballFrameToken || fileAtStart !== selectedFile) { ballPanelPreparingFor = null; return; }
-      if (ballPos && ballPos.source === 'tap') return;
-      const statics = ballPos ? [{ x: ballPos.x, y: ballPos.y }] : [];
       const sizeChecked = document.querySelector('input[name="ball-size"]:checked');
       const ballDiameterCm = sizeChecked ? (parseFloat(sizeChecked.value) || 22) : 22;
-      const motion = detectBallByMotion(gray, { staticCandidates: statics, ballDiameterCm });
+      // ローカル版はサーバー側の正確なフレームで検出する（Web版は null）
+      let motion = await detectBallByServer(ballDiameterCm);
+      if (token !== ballFrameToken || fileAtStart !== selectedFile) { ballPanelPreparingFor = null; return; }
+      if (ballPos && ballPos.source === 'tap') return;
+      if (!motion) {
+        const gray = await scanGrayFrames(ballVideo);
+        if (token !== ballFrameToken || fileAtStart !== selectedFile) { ballPanelPreparingFor = null; return; }
+        if (ballPos && ballPos.source === 'tap') return;
+        const statics = ballPos ? [{ x: ballPos.x, y: ballPos.y }] : [];
+        motion = detectBallByMotion(gray, { staticCandidates: statics, ballDiameterCm });
+      }
+      if (motion && !isPlausibleBall(motion)) motion = null;
       if (motion) {
-        ballPos = { x: motion.x, y: motion.y, r: motion.r, source: 'motion' };
+        ballPos = { x: motion.x, y: motion.y, r: motion.r, source: motion.source || 'motion' };
         ballMotionTime = motion.tMotion;
         ballDirectMs = motion.ballSpeedMs;
         ballDepthSuspected = !!motion.depthSuspected;
@@ -373,7 +380,7 @@ async function prepareBallPanel() {
           await showBallFrame(fracM, false);
         }
       } else if (!ballPos) {
-        $('ball-status').textContent = '画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
+        $('ball-status').textContent = 'ボールを自動で特定できませんでした。画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
       }
     } catch (e) {
       // 逆算検出に失敗しても静止画検出・タップで続行できる

@@ -4,7 +4,7 @@
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
 import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle } from '../js/analysis.js';
-import { detectBall, detectBallByMotion } from '../js/ball.js';
+import { detectBall, detectBallByMotion, isPlausibleBall } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt, prepareExportData } from '../js/video_export.js';
@@ -1004,6 +1004,16 @@ console.log('[camera angle auto]');
   ok(classifyCameraAngle(rows(0.8)).angle === 'rear', 'wide shoulders -> rear');
   ok(classifyCameraAngle(rows(0.36)) === null, 'boundary -> null');
   ok(classifyCameraAngle(rows(null)) === null, 'no data -> null');
+}
+
+console.log('[ball plausibility]');
+{
+  const good = { x: 0.46, y: 0.56, r: 0.03, trackFrames: 5, confidence: 0.67, fitResidual: 0.003 };
+  ok(isPlausibleBall(good), 'fixture-like detection plausible');
+  ok(!isPlausibleBall({ ...good, y: 0.15 }), 'upper area rejected');
+  ok(!isPlausibleBall({ ...good, confidence: 0.5 }), 'low confidence rejected');
+  ok(!isPlausibleBall({ ...good, fitResidual: 0.08 }), 'wild track rejected');
+  ok(!isPlausibleBall(null), 'null rejected');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

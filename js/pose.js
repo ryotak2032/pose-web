@@ -555,7 +555,7 @@ export async function scanGrayFrames(video, opts = {}) {
   // シークしたりすると、提示フレームと時刻ラベルがずれて差分追跡が
   // 壊れる（実測でボール位置が大きくずれた）。
   if (typeof video.requestVideoFrameCallback === 'function'
-    && opts.sequential !== false) {
+    && opts.sequential === true) {
     try {
       dbg('seek0');
       await seekTo(video, 0);
@@ -625,3 +625,6 @@ export async function scanGrayFrames(video, opts = {}) {
   }
   return frames;
 }
+
+/* Web版にはサーバーがないため常に null（ローカル版で実装） */
+export async function detectBallByServer() { return null; }

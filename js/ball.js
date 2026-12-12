@@ -276,3 +276,20 @@ export function detectBallByMotion(grayFrames, opts = {}) {
     shrinkRatio: Math.round(shrinkRatio * 100) / 100, depthSuspected,
   };
 }
+
+/* 検出結果の妥当性チェック（v0.2.9）。
+ * ブラウザのフレーム取得がずれた場合、人物の脚や胴体をボールと
+ * 誤認することがある。妥当でない場合は誤ったマーカーを出さず、
+ * タップ指定に回す。 */
+export function isPlausibleBall(m) {
+  if (!m) return false;
+  if (!(m.x >= 0.02 && m.x <= 0.98)) return false;
+  // ボールは地面付近にある（画面上部・最下部は誤検出が多い）
+  if (!(m.y >= 0.30 && m.y <= 0.94)) return false;
+  if (!(m.r >= 0.008 && m.r <= 0.09)) return false;
+  if ((m.trackFrames || 0) < 4) return false;
+  if ((m.confidence || 0) < 0.6) return false;
+  // 速度近似の残差が大きすぎる追跡は人物の動きを拾っている可能性
+  if ((m.fitResidual || 0) > 0.035) return false;
+  return true;
+}
