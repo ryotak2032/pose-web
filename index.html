@@ -17,17 +17,17 @@
   <section class="card">
     <h2>1. 種目と動画を選ぶ</h2>
     <div class="mode-row">
-      <div class="segmented" role="group" aria-label="種目">
-        <button class="mode-btn active" id="mode-sprint" aria-pressed="true">スプリント</button>
-        <button class="mode-btn" id="mode-kick" aria-pressed="false">キック</button>
+      <div class="chip-group" role="radiogroup" aria-label="種目">
+        <label class="choice-chip"><input type="radio" name="mode" value="sprint" checked><span>スプリント</span></label>
+        <label class="choice-chip"><input type="radio" name="mode" value="kick"><span>キック</span></label>
       </div>
       <div class="fps" id="fps-label">
         <span class="fps-title" id="fps-title">撮影fps</span>
-        <div class="segmented" role="radiogroup" aria-labelledby="fps-title">
-          <label class="fps-chip"><input type="radio" name="fps" value="30" checked><span>30（通常）</span></label>
-          <label class="fps-chip"><input type="radio" name="fps" value="60"><span>60</span></label>
-          <label class="fps-chip"><input type="radio" name="fps" value="120"><span>120</span></label>
-          <label class="fps-chip"><input type="radio" name="fps" value="240"><span>240</span></label>
+        <div class="chip-group" role="radiogroup" aria-labelledby="fps-title">
+          <label class="choice-chip"><input type="radio" name="fps" value="30" checked><span>30（通常）</span></label>
+          <label class="choice-chip"><input type="radio" name="fps" value="60"><span>60</span></label>
+          <label class="choice-chip"><input type="radio" name="fps" value="120"><span>120</span></label>
+          <label class="choice-chip"><input type="radio" name="fps" value="240"><span>240</span></label>
         </div>
       </div>
     </div>
@@ -45,11 +45,11 @@
     <!-- キックだけの設定（ドロップゾーンとは別に、追加で表示する） -->
     <div id="kick-settings" class="kick-settings hidden">
       <div class="kick-setting-row">
-        <span class="kick-setting-label">撮影角度</span>
-        <div class="segmented" role="group" aria-label="撮影角度">
-          <button class="mode-btn angle-btn active" data-angle="side" aria-pressed="true">真横</button>
-          <button class="mode-btn angle-btn" data-angle="diag" aria-pressed="false">斜め後ろ</button>
-          <button class="mode-btn angle-btn" data-angle="rear" aria-pressed="false">真後ろ</button>
+        <span class="kick-setting-label" id="angle-label">撮影角度</span>
+        <div class="chip-group" role="radiogroup" aria-labelledby="angle-label">
+          <label class="choice-chip"><input type="radio" name="angle" value="side" checked><span>真横</span></label>
+          <label class="choice-chip"><input type="radio" name="angle" value="diag"><span>斜め後ろ</span></label>
+          <label class="choice-chip"><input type="radio" name="angle" value="rear"><span>真後ろ</span></label>
         </div>
       </div>
       <div class="kick-setting-row">
@@ -58,12 +58,12 @@
         <span class="dl-note">速度と距離の換算に使います。未入力は170cm換算</span>
       </div>
       <div class="kick-setting-row">
-        <label class="kick-setting-label" for="side-select">蹴る足</label>
-        <select id="side-select" aria-label="蹴る足">
-          <option value="" selected>自動で判定</option>
-          <option value="right">右足</option>
-          <option value="left">左足</option>
-        </select>
+        <span class="kick-setting-label" id="side-label">蹴る足</span>
+        <div class="chip-group" role="radiogroup" aria-labelledby="side-label">
+          <label class="choice-chip"><input type="radio" name="side" value="" checked><span>自動で判定</span></label>
+          <label class="choice-chip"><input type="radio" name="side" value="right"><span>右足</span></label>
+          <label class="choice-chip"><input type="radio" name="side" value="left"><span>左足</span></label>
+        </div>
       </div>
       <p class="privacy">キックは基本のインステップ（静止ボール）に対応しています。助走の最後の一歩からインパクトまでが入るように撮ってください。推定キック速度は真横のときだけ出ます。</p>
     </div>

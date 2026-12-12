@@ -61,6 +61,7 @@ rounded:
   card: 28px
   inner: 24px
   field: 12px
+  choice: 16px
   full: 9999px
 
 spacing:
@@ -94,12 +95,20 @@ components:
     rounded: "{rounded.full}"
     height: 48px
     padding: "0 24px"
-  segmented-selected:
+  choice-chip-selected:
     backgroundColor: "{colors.primary-container}"
     textColor: "{colors.on-primary-container}"
     typography: "{typography.label}"
-    rounded: "{rounded.full}"
+    rounded: "{rounded.choice}"
     height: 48px
+    padding: "0 20px"
+  choice-chip:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.label}"
+    rounded: "{rounded.choice}"
+    height: 48px
+    padding: "0 20px"
   card:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.on-surface}"
@@ -174,9 +183,12 @@ elevation 2 を使う。ガラス風のぼかしや強いグラデーション�
 
 ## Shapes
 
-カード 28px、内側のカード・イベントカード 24px、ボタンとチップは
-ピル（9999px）、入力・セレクトは 12px。種目切替は Material の
-セグメンテッドボタン（外枠ピル＋選択面 primary-container）。
+カード 28px、内側のカード・イベントカード 24px、ボタンと見出しチップは
+ピル（9999px）、入力・セレクトは 12px。選択UI（種目・撮影fps・
+撮影角度・蹴る足）は、1つの角丸を線で仕切るセグメンテッドではなく、
+角丸長方形（16px）のチップを 8px 間隔で複数並べてタップで選ぶ形にする
+（2026-12-12 ユーザー指摘）。選択中は primary-container 面、未選択は
+surface 面＋ outline の枠線。狭い画面では折り返し、横スクロールさせない。
 
 ## Motion
 
@@ -196,7 +208,9 @@ transform / opacity のみで、対応していないブラウザでも表示は
 
 - **Filled button**：主な操作（動画ダウンロード、骨格再生）。
 - **Tonal button**：補助操作（CSV保存、別の動画、中止）。
-- **Segmented button**：種目切替・撮影角度切替。`aria-pressed` で選択状態を伝える。
+- **Choice chip**：種目・撮影fps・撮影角度・蹴る足の選択。角丸長方形の
+  チップを間隔をあけて並べ、タップで選ぶ。実体はラジオボタン
+  （`radiogroup`）で、矢印キーでも切り替えられる。
 - **Drop zone（種目共通）**：スプリント／キックで切り替えない。タブ切替で
   ドロップ面を差し替えたり再描画したりせず、選択した動画も残す（2026-12-12
   ユーザー指摘）。種目だけの設定はドロップ面の外に追加表示する。

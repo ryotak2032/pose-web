@@ -26,6 +26,7 @@
   --radius-card:28px;
   --radius-inner:24px;
   --radius-chip:9999px;
+  --radius-choice:16px;        /* 選択チップ（個別の角丸長方形） */
   --radius-field:12px;
   --elev-1:0 1px 2px rgba(31,31,31,.10),0 1px 3px 1px rgba(31,31,31,.06);
   --elev-2:0 1px 2px rgba(31,31,31,.12),0 2px 6px 2px rgba(31,31,31,.08);
@@ -61,27 +62,29 @@ main{max-width:980px;margin:0 auto;padding:24px 16px 80px}
 #skel-card:not(.hidden){animation-delay:.06s}
 #events-card:not(.hidden){animation-delay:.12s}
 
-/* 種目切替: Material のセグメンテッドボタン */
+/* 選択チップ: 1つの角丸を線で仕切るセグメンテッドではなく、
+ * 角丸長方形のチップを間隔をあけて複数並べ、タップで選ぶ
+ * （2026-12-12 ユーザー指摘）。選択中は primary-container 面、
+ * 未選択は surface 面＋枠線。狭い画面では折り返す。 */
 .mode-row{display:flex;gap:16px;flex-wrap:wrap;align-items:center}
-.segmented{display:inline-flex;border:1px solid var(--outline);border-radius:var(--radius-chip);overflow:hidden}
-.mode-btn{
-  border:none;background:var(--surface);min-height:48px;padding:0 26px;
-  font:inherit;font-size:15px;font-weight:500;cursor:pointer;color:var(--on-surface);
-  transition:background-color .2s var(--ease),color .2s var(--ease);
+.chip-group{display:flex;flex-wrap:wrap;gap:8px;max-width:100%}
+.choice-chip{
+  position:relative;display:inline-flex;align-items:center;justify-content:center;
+  min-height:48px;padding:0 20px;cursor:pointer;
+  font-size:15px;font-weight:500;color:var(--on-surface);
+  background:var(--surface);border:1px solid var(--outline);
+  border-radius:var(--radius-choice);
+  transition:background-color .2s var(--ease),color .2s var(--ease),border-color .2s var(--ease);
 }
-.mode-btn + .mode-btn{border-left:1px solid var(--outline)}
-.mode-btn:hover{background:var(--surface-container-low)}
-.mode-btn.active{background:var(--primary-container);color:var(--on-primary-container)}
+.choice-chip:hover:not(:has(input:checked)){background:var(--surface-container-low)}
+.choice-chip input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.choice-chip:has(input:checked){
+  background:var(--primary-container);color:var(--on-primary-container);
+  border-color:var(--primary-container);
+}
+.choice-chip:has(input:focus-visible){outline:3px solid var(--primary);outline-offset:2px}
 .fps{margin-left:auto;font-size:14px;color:var(--on-surface-variant);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .fps-title{font-weight:500}
-.fps-chip{position:relative;display:inline-flex;align-items:center;justify-content:center;
-  min-height:48px;padding:0 18px;cursor:pointer;font-size:15px;font-weight:500;color:var(--on-surface);
-  transition:background-color .2s var(--ease),color .2s var(--ease)}
-.fps-chip + .fps-chip{border-left:1px solid var(--outline)}
-.fps-chip:hover{background:var(--surface-container-low)}
-.fps-chip input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
-.fps-chip:has(input:checked){background:var(--primary-container);color:var(--on-primary-container)}
-.fps-chip:has(input:focus-visible){outline:3px solid var(--primary);outline-offset:-3px}
 select{
   font:inherit;font-size:15px;min-height:48px;padding:0 14px;
   border:1px solid var(--outline);border-radius:var(--radius-field);

@@ -65,10 +65,7 @@ function refreshRunUi() {
 
 function setMode(m, updateUrl = true) {
   mode = m;
-  $('mode-sprint').classList.toggle('active', m === 'sprint');
-  $('mode-kick').classList.toggle('active', m === 'kick');
-  $('mode-sprint').setAttribute('aria-pressed', String(m === 'sprint'));
-  $('mode-kick').setAttribute('aria-pressed', String(m === 'kick'));
+  document.querySelectorAll('input[name="mode"]').forEach((r) => { r.checked = r.value === m; });
   // ドロップゾーンは共通のまま。キック設定だけを追加表示する。
   $('kick-settings').classList.toggle('hidden', m !== 'kick');
   if (m !== 'kick') $('ball-panel').classList.add('hidden');
@@ -82,18 +79,16 @@ function setMode(m, updateUrl = true) {
   // キックに切り替えて動画が選択済みなら、ボール位置の確認を出す
   if (m === 'kick' && selectedFile && videoLoaded && !running) prepareBallPanel();
 }
-$('mode-sprint').addEventListener('click', () => setMode('sprint'));
-$('mode-kick').addEventListener('click', () => setMode('kick'));
-
-document.querySelectorAll('.angle-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    angle = btn.dataset.angle;
-    document.querySelectorAll('.angle-btn').forEach((b) => {
-      b.classList.toggle('active', b === btn);
-      b.setAttribute('aria-pressed', String(b === btn));
-    });
-  });
+document.querySelectorAll('input[name="mode"]').forEach((r) => {
+  r.addEventListener('change', () => { if (r.checked) setMode(r.value); });
 });
+document.querySelectorAll('input[name="angle"]').forEach((r) => {
+  r.addEventListener('change', () => { if (r.checked) angle = r.value; });
+});
+function selectedSideOverride() {
+  const checked = document.querySelector('input[name="side"]:checked');
+  return checked && checked.value ? checked.value : null;
+}
 try {
   const savedHeight = localStorage.getItem(HEIGHT_KEY);
   if (savedHeight) $('height-input').value = savedHeight;
@@ -387,7 +382,7 @@ async function runAnalysis() {
         ball: ballPos ? { x: ballPos.x, y: ballPos.y, r: ballPos.r } : null,
         ballSource: ballPos ? ballPos.source : null,
         videoW: width, videoH: height,
-        sideOverride: $('side-select').value || null,
+        sideOverride: selectedSideOverride(),
         prevEntry: null,
       });
       // 側が確定したので、同じ側の前回記録で前回比を付け直す
@@ -400,7 +395,7 @@ async function runAnalysis() {
           ball: ballPos ? { x: ballPos.x, y: ballPos.y, r: ballPos.r } : null,
           ballSource: ballPos ? ballPos.source : null,
           videoW: width, videoH: height,
-          sideOverride: $('side-select').value || null,
+          sideOverride: selectedSideOverride(),
           prevEntry: prev,
         });
       }
