@@ -15,7 +15,7 @@ import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks }
 import { movingSegments, analyzeSprint, analyzeKick, appendHistory, previousSameSide } from './analysis.js';
 import { detectBall, BALL_CONF_OK } from './ball.js';
 import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js';
-import { detectFpsFromFile, snapFps } from './fps.js';
+import { detectFpsFromFile, snapFps, effectiveSampleFps } from './fps.js';
 import { drawReportPages, canvasesToPdfBlob, pdfFilename } from './pdf.js';
 import { buildNotionText } from './notion_copy.js';
 import { prepareExportData, exportVideo, isExportSupported, buildRealtimeTimeline, buildEventTimeline, UNSUPPORTED_MSG } from './video_export.js';
@@ -42,6 +42,7 @@ let exportCancelled = false;
 let exporting = false;
 let running = false;
 let fpsManual = false;      // 撮影fpsを手で選んだら自動判定で上書きしない
+let playbackFps = null;     // 動画ファイルの再生fps（コンテナから判定）
 const generatedVideos = {}; // kind -> { blob, url, filename }
 
 function setStatus(msg, isErr = false) {
@@ -168,7 +169,7 @@ $('again-btn').addEventListener('click', () => {
   lastExport = null;
   clearGeneratedVideos();
   setDlStatus('');
-  hideDlProgress();
+  hideAllGenProgress();
   setStatus('');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 });
@@ -183,6 +184,7 @@ async function onFile(file) {
   ballPos = null;
   videoLoaded = false;
   fpsManual = false; // 新しい動画では自動判定し直す
+  playbackFps = null;
   $('fps-note').textContent = '';
   const sel = $('selected-file');
   $('selected-file-name').textContent = `選択中：${file.name}`;
@@ -208,6 +210,7 @@ async function autoDetectFps(file) {
   let detected = await detectFpsFromFile(file);
   let fps = detected ? detected.fps : null;
   if (!fps) fps = await estimateFpsByPlayback();
+  if (fps) playbackFps = fps;
   if (!fps || fpsManual) return;
   const snapped = snapFps(fps);
   if (!snapped) return;
@@ -216,7 +219,7 @@ async function autoDetectFps(file) {
   });
   const shown = Math.round(fps * 10) / 10;
   $('fps-note').textContent =
-    `動画から自動判定：約${shown}fps（${snapped}を選択）。スローモーション動画は再生速度のfpsが出るため、撮影fpsと違う場合は手で選んでください。`;
+    `動画の再生fpsは約${shown}fpsです。撮影fpsとして${snapped}を選択しました。スローモーションで撮影した場合は、撮影時のfps（120/240など）を手で選んでください。`;
 }
 
 /* WebM等向け: 短く再生してフレーム間隔からfpsを推定する */
@@ -257,9 +260,33 @@ async function prepareBallPanel() {
   $('ball-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
+let ballFrameToken = 0;
 async function showBallFrame(frac, autoDetect) {
+  const token = ++ballFrameToken;
   const t = Math.max(0, Math.min(video.duration - 0.001, video.duration * frac));
-  ballFrameImg = await captureFrame(video, t);
+  $('ball-status').textContent = '表示フレームを用意しています…';
+  $('ball-confirm').disabled = true;
+  const img = await captureFrame(video, t);
+  if (token !== ballFrameToken) return; // スライダー操作で古くなった結果は捨てる
+  ballFrameImg = img;
+  if (img.isBlackFrame) {
+    // iPhone Safari + HEVC等でフレームが取れない場合の案内。
+    // ボール位置なしでも解析できることを前面に出す。
+    ballPos = null;
+    const canvas = $('ball-canvas');
+    canvas.width = img.width; canvas.height = img.height;
+    drawBallCanvas();
+    $('ball-status').textContent = 'この動画では表示フレームを取得できませんでした（真っ黒になります）。'
+      + '「ボール位置なしで解析する」を押せば、軸足位置以外の指標で解析できます。'
+      + '表示フレームのスライダーを動かすと取れる場合もあります。';
+    $('ball-skip').className = 'act';
+    $('ball-confirm').className = 'sub';
+    $('ball-confirm').disabled = false;
+    return;
+  }
+  $('ball-skip').className = 'sub';
+  $('ball-confirm').className = 'act';
+  $('ball-confirm').disabled = false;
   const canvas = $('ball-canvas');
   canvas.width = ballFrameImg.width;
   canvas.height = ballFrameImg.height;
@@ -373,6 +400,7 @@ $('pdf-btn').addEventListener('click', async () => {
     downloadBlob(blob, pdfFilename(lastExport.mode, now));
     btn.textContent = 'PDFを保存しました';
   } catch (e) {
+    console.error('PDF generation failed', e);
     btn.textContent = 'PDFの作成に失敗しました';
   } finally {
     setTimeout(() => { btn.disabled = false; btn.textContent = orig; }, 2000);
@@ -484,23 +512,26 @@ function setDlStatus(msg, isErr = false) {
   el.textContent = msg;
   el.className = isErr ? 'err' : '';
 }
-let dlLabel = '生成中…';
+/* 生成進捗は各動画カードの中に出す（自動生成でも手動でも同じ） */
+let exportingKind = null;
 let lastDlPaint = 0;
-function setDlProgress(frac) {
+function setGenProgress(kind, frac) {
   const f = Math.max(0, Math.min(1, frac));
   const now = performance.now();
   if (f < 1 && now - lastDlPaint < 100) return;
   lastDlPaint = now;
   const pct = Math.round(f * 100);
-  $('dl-progress').classList.remove('hidden');
-  $('dl-stage').textContent = dlLabel;
-  $('dl-pct').textContent = pct + '%';
-  $('dl-bar').style.width = pct + '%';
-  $('dl-track').setAttribute('aria-valuenow', String(pct));
-  $('dl-progress-text').textContent = '生成はこの端末の中で行われます。終わるまでこの画面のままお待ちください。';
+  $('gen-progress-' + kind).classList.remove('hidden');
+  $('gen-bar-' + kind).style.width = pct + '%';
+  $('gen-pct-' + kind).textContent = pct + '%';
+  $('gen-track-' + kind).setAttribute('aria-valuenow', String(pct));
 }
-function hideDlProgress() { $('dl-progress').classList.add('hidden'); }
-/* 生成済み動画のBlob URLを解放してプレビューを消す（新しい解析の前など） */
+function hideGenProgress(kind) {
+  $('gen-progress-' + kind).classList.add('hidden');
+}
+function hideAllGenProgress() {
+  for (const { kind } of VIDEO_KINDS) hideGenProgress(kind);
+}
 function clearGeneratedVideos() {
   for (const { kind } of VIDEO_KINDS) {
     const g = generatedVideos[kind];
@@ -512,6 +543,7 @@ function clearGeneratedVideos() {
     preview.classList.add('hidden');
     $('gen-' + kind).textContent = '作って再生';
     $('dl-' + kind).disabled = true;
+    hideGenProgress(kind);
   }
 }
 function setDlButtonsEnabled(on) {
@@ -521,7 +553,7 @@ function setDlButtonsEnabled(on) {
   }
 }
 function refreshDownloadUi() {
-  hideDlProgress();
+  hideAllGenProgress();
   if (!lastExport) { setDlButtonsEnabled(false); return; }
   $('video-card').classList.remove('hidden');
   if (!isExportSupported()) {
@@ -536,22 +568,26 @@ function refreshDownloadUi() {
   $('dl-event-note').textContent = `約${Math.round(ev.total)}秒（場面${ev.included.length}件）`;
   $('dl-skeleton-note').textContent = `約${rt.total.toFixed(1)}秒`;
 }
-async function runExport(kind) {
-  if (!lastExport || exporting) return;
+async function runExport(kind, { auto = false } = {}) {
+  if (!lastExport || exporting) return false;
   exporting = true;
+  exportingKind = kind;
   exportCancelled = false;
   setDlButtonsEnabled(false);
-  setDlStatus('');
+  if (!auto) setDlStatus('');
   const label = (VIDEO_KINDS.find((v) => v.kind === kind) || {}).label || '動画';
-  dlLabel = label + 'を生成中…';
+  $('gen-' + kind).textContent = '生成中…';
   lastDlPaint = 0;
-  setDlProgress(0);
-  $('dl-progress').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  setGenProgress(kind, 0);
+  if (!auto) {
+    $('gen-progress-' + kind).scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
   await yieldPaint();
+  let ok = false;
   try {
     const out = await exportVideo({
       kind, video, data: lastExport.data, result: lastExport.result,
-      onProgress: setDlProgress,
+      onProgress: (f) => setGenProgress(kind, f),
       isCancelled: () => exportCancelled,
     });
     const old = generatedVideos[kind];
@@ -562,15 +598,47 @@ async function runExport(kind) {
     preview.src = url;
     preview.classList.remove('hidden');
     $('gen-' + kind).textContent = '作り直す';
-    setDlStatus(`${label}ができました。下のプレビューで再生できます（${out.filename}、約${Math.round(out.durationSec)}秒）。`);
-    preview.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setDlStatus(`${label}ができました。動画カードのプレビューで再生できます（${out.filename}、約${Math.round(out.durationSec)}秒）。`);
+    if (!auto) preview.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    ok = true;
   } catch (e) {
-    if (e && e.message === 'CANCELLED') setDlStatus('中止しました。');
+    $('gen-' + kind).textContent = generatedVideos[kind] ? '作り直す' : '作って再生';
+    if (e && e.message === 'CANCELLED') setDlStatus('動画の生成を中止しました。');
     else setDlStatus((e && e.message) || '動画の生成に失敗しました。', true);
   } finally {
     exporting = false;
-    hideDlProgress();
+    exportingKind = null;
+    hideGenProgress(kind);
     setDlButtonsEnabled(!!lastExport && isExportSupported());
+  }
+  return ok;
+}
+
+/* 解析完了後の自動生成（2026-12-12 ユーザー決定）。
+ * 結果表示を止めないよう、表示後に裏で順番に作る。
+ * 優先順位: イベント動画 → 等速動画 → 骨格だけ動画。
+ * 中止ボタン・新しい解析で止まる。 */
+let autoGenToken = 0;
+const AUTO_GEN_ORDER = ['event', 'realtime', 'skeleton'];
+function stopAutoGenerate() {
+  autoGenToken++;
+  if (exporting) exportCancelled = true;
+}
+async function autoGenerateVideos() {
+  if (!lastExport || !isExportSupported()) return;
+  const token = ++autoGenToken;
+  // 結果の描画とスクロールを先に済ませてから始める
+  await new Promise((r) => setTimeout(r, 800));
+  for (const kind of AUTO_GEN_ORDER) {
+    if (token !== autoGenToken || !lastExport) return;
+    if (generatedVideos[kind]) continue;
+    // 手動生成が走っていたら終わるまで待つ
+    while (exporting && token === autoGenToken) {
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    if (token !== autoGenToken || !lastExport) return;
+    const ok = await runExport(kind, { auto: true });
+    if (!ok) return; // 中止・失敗時は残りを作らない（手動で作れる）
   }
 }
 for (const { kind } of VIDEO_KINDS) {
@@ -580,16 +648,21 @@ for (const { kind } of VIDEO_KINDS) {
     if (g) downloadBlob(g.blob, g.filename);
   });
 }
-$('dl-cancel').addEventListener('click', () => { exportCancelled = true; });
+for (const { kind } of VIDEO_KINDS) {
+  $('gen-cancel-' + kind).addEventListener('click', () => {
+    if (exportingKind === kind) stopAutoGenerate();
+  });
+}
 
 async function runAnalysis() {
   if (!selectedFile || running) return;
   running = true;
   cancelled = false;
+  stopAutoGenerate();
   lastExport = null;
   clearGeneratedVideos();
   setDlStatus('');
-  hideDlProgress();
+  hideAllGenProgress();
   setStatus('');
   refreshRunUi();
   setControlsEnabled(false);
@@ -640,7 +713,10 @@ async function runAnalysis() {
       throw new Error('人物を検出できませんでした。撮影を近づけるか、別の動画で試してください。');
     }
     const fpsChecked = document.querySelector('input[name="fps"]:checked');
-    const fpsReal = fpsChecked ? (parseInt(fpsChecked.value, 10) || 30) : 30;
+    const captureFps = fpsChecked ? (parseInt(fpsChecked.value, 10) || 30) : 30;
+    // 実時間のサンプリングレート。撮影fpsをそのまま使うと通常60/120fps
+    // 動画で速度・ピッチが2〜4倍になる（2026-12-12 実映像で発覚）
+    const fpsReal = effectiveSampleFps(SAMPLE_FPS, captureFps, playbackFps);
 
     // 方向確定: 仮方向で計測 → 動作区間 → 本方向。変わったら計測し直す
     let direction = directionFromHipFull(frames);
@@ -748,6 +824,8 @@ async function runAnalysis() {
     hideProgress();
     setStatus(`完了しました（${frames.length}フレーム中 ${detected} フレームで人物を検出）。`);
     $('result-card').scrollIntoView({ behavior: 'smooth' });
+    // イベント動画などを裏で自動生成（結果表示は止めない）
+    autoGenerateVideos();
   } catch (e) {
     hideProgress();
     if (e && e.message === 'CANCELLED') setStatus('中止しました。');

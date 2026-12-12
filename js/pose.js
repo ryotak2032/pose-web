@@ -10,7 +10,7 @@
  * （GitHub Pages 等）でもそのまま動く。
  * MediaPipe は Apache License 2.0（帰属は README に記載）。
  * ===================================================================== */
-import { LM_IDX, LM_NAMES, createCropTracker } from './metrics.js';
+import { LM_IDX, LM_NAMES, createCropTracker, correctLegSwap } from './metrics.js';
 import { APP } from './config.js';
 
 /* detectForVideo のタイムスタンプは単調増加が必要。品質確認→本解析、
@@ -138,6 +138,7 @@ export async function processVideo(video, landmarker, opts) {
   const frames = [];
   let detected = 0;
   let lastYield = 0;
+  let prevLm = null; // 左右入れ替わり補正用（直前に検出できたフレーム）
 
   // 現在の動画フレームを1サンプル分処理する
   const processSample = (i, actualTime) => {
@@ -160,6 +161,10 @@ export async function processVideo(video, landmarker, opts) {
     } catch (e) {
       lm = null; // 1フレームの失敗は未検出として続行する
     }
+    if (lm) {
+      lm = correctLegSwap(prevLm, lm);
+      prevLm = lm;
+    }
     tracker.update(lm);
     frames.push({ t, tActual, lm, crop });
   };
@@ -180,8 +185,10 @@ export async function processVideo(video, landmarker, opts) {
   // 実測（VM）: シーク144ms/フレームが支配的だったため。
   // rVFCが使えない・止まる環境ではシーク方式にフォールバックする。
   let nextIdx = 0;
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent || '')
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const canSequential = typeof video.requestVideoFrameCallback === 'function'
-    && opts.sequential !== false;
+    && opts.sequential !== false && !isIOS;
   if (canSequential) {
     try {
       await seekTo(video, 0);
@@ -336,20 +343,98 @@ function waitPresentedFrame(video, timeoutMs = 400) {
   });
 }
 
-/* 指定時刻のフレーム画像をキャンバスに描いて返す（キーフレーム用）。
- * 骨格と合わせるため、呼び出し側は frames[i].tActual を渡すこと。 */
-export async function captureFrame(video, tSec) {
-  const target = Math.max(0, Math.min(video.duration - 0.001, tSec));
-  await seekTo(video, target);
-  await waitPresentedFrame(video);
-  if (Math.abs(video.currentTime - target) > 0.06) {
-    // シークが着地していない場合はもう一度だけ試す
-    await seekTo(video, target);
-    await waitPresentedFrame(video);
+/* 描いたフレームが真っ黒かどうか（縮小して平均輝度とばらつきを見る）。
+ * iPhone Safari + HEVC(mov) では、シーク直後に drawImage すると
+ * フレーム未提示で真っ黒になることがある（2026-12-12 ユーザー報告）。 */
+export function isBlackPixels(data) {
+  let sum = 0, sumSq = 0;
+  const n = data.length / 4;
+  if (!n) return true;
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    sum += lum; sumSq += lum * lum;
   }
+  const mean = sum / n;
+  const sd = Math.sqrt(Math.max(0, sumSq / n - mean * mean));
+  return mean < 8 && sd < 6;
+}
+
+export function isBlackFrame(canvas) {
+  try {
+    const w = 32, h = 18;
+    const probe = document.createElement('canvas');
+    probe.width = w; probe.height = h;
+    const pctx = probe.getContext('2d', { willReadFrequently: true });
+    pctx.drawImage(canvas, 0, 0, w, h);
+    return isBlackPixels(pctx.getImageData(0, 0, w, h).data);
+  } catch (e) {
+    return false;
+  }
+}
+
+function drawVideoFrame(video) {
   const canvas = document.createElement('canvas');
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
   canvas.getContext('2d').drawImage(video, 0, 0);
+  return canvas;
+}
+
+function nextPaint() {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+    setTimeout(resolve, 300);
+  });
+}
+
+/* iOS Safari向けの回避策: 目標少し前から無音再生して目標で止める。
+ * 再生を経由するとデコーダがフレームを提示し、黒画面が解消しやすい。 */
+async function playThroughTo(video, target) {
+  const startAt = Math.max(0, target - 0.35);
+  video.muted = true;
+  video.playsInline = true;
+  await seekTo(video, startAt);
+  try {
+    await video.play();
+  } catch (e) {
+    return;
+  }
+  const t0 = performance.now();
+  while (video.currentTime < target && performance.now() - t0 < 900) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  video.pause();
+  await waitPresentedFrame(video, 800);
+  await nextPaint();
+}
+
+/* 指定時刻のフレーム画像をキャンバスに描いて返す（キーフレーム用）。
+ * 骨格と合わせるため、呼び出し側は frames[i].tActual を渡すこと。
+ * 真っ黒だった場合は時刻を少しずらして再試行し、それでも黒ければ
+ * 無音再生を経由する。最終的に黒い場合は canvas.isBlackFrame=true で返す
+ * （呼び出し側で案内を出す）。 */
+export async function captureFrame(video, tSec) {
+  const target = Math.max(0, Math.min(video.duration - 0.001, tSec));
+  video.muted = true;
+  video.playsInline = true;
+  const offsets = [0, 0.05, -0.05, 0.15];
+  let canvas = null;
+  for (const off of offsets) {
+    const t = Math.max(0, Math.min(video.duration - 0.001, target + off));
+    await seekTo(video, t);
+    await waitPresentedFrame(video, 800);
+    await nextPaint();
+    if (Math.abs(video.currentTime - t) > 0.06) {
+      await seekTo(video, t);
+      await waitPresentedFrame(video, 800);
+      await nextPaint();
+    }
+    canvas = drawVideoFrame(video);
+    if (!isBlackFrame(canvas)) { canvas.isBlackFrame = false; return canvas; }
+  }
+  // 再生経由の回避策
+  await playThroughTo(video, target);
+  canvas = drawVideoFrame(video);
+  canvas.isBlackFrame = isBlackFrame(canvas);
   return canvas;
 }

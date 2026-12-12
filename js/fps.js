@@ -198,3 +198,18 @@ export function snapFps(fps, options = [30, 60, 120, 240]) {
   }
   return best;
 }
+
+/* 実時間でのサンプリングレート（1秒あたり何サンプルか）。
+ * サンプリングは再生時間で等間隔（通常30/秒）。実時間に直すには
+ * 撮影fps/再生fps の比が要る。
+ * 例: 通常60fps動画（再生60・撮影60）→ 30（等速）
+ *     240fpsスローモーション（再生30・撮影240）→ 240
+ * 再生fpsが不明な場合は等速とみなす（速さを過大評価しない側）。
+ * 従来は撮影fpsをそのまま使っていたため、通常60/120fps動画で
+ * 速度・ピッチ・連動msが2〜4倍に膨らんでいた（2026-12-12 実映像で発覚）。 */
+export function effectiveSampleFps(sampleFps, captureFps, playbackFps) {
+  if (!sampleFps || sampleFps <= 0) return 30;
+  if (!captureFps || captureFps <= 0) return sampleFps;
+  if (!playbackFps || playbackFps <= 0) return sampleFps;
+  return sampleFps * captureFps / playbackFps;
+}

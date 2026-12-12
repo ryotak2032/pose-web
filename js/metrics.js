@@ -23,6 +23,33 @@ export const JOINTS = {
 };
 export const OUT = 960;
 
+/* 左右の脚ラベル入れ替わり補正。
+ * MediaPipeは脚が交差する場面で左右を取り違えることがある
+ * （2026-12-12 実映像で、途中で左足と右足が入れ替わった）。
+ * 前フレームの足首・膝位置への近さで割り当て直し、
+ * 入れ替えた方が明らかに近い場合だけ脚ランドマークを交換する。
+ * lm はクロップ内正規化座標。戻り値は補正後の lm（新規オブジェクト）。 */
+const LEG_KEYS = ['hip', 'knee', 'ank', 'heel', 'foot'];
+export function correctLegSwap(prevLm, lm) {
+  if (!prevLm || !lm) return lm;
+  const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const need = ['l_ank', 'r_ank', 'l_knee', 'r_knee'];
+  if (!need.every((k) => prevLm[k] && lm[k])) return lm;
+  // 前フレームで両足が十分離れているときだけ判定する
+  if (d(prevLm.l_ank, prevLm.r_ank) < 0.04) return lm;
+  const keep = d(prevLm.l_ank, lm.l_ank) + d(prevLm.r_ank, lm.r_ank)
+    + d(prevLm.l_knee, lm.l_knee) + d(prevLm.r_knee, lm.r_knee);
+  const swap = d(prevLm.l_ank, lm.r_ank) + d(prevLm.r_ank, lm.l_ank)
+    + d(prevLm.l_knee, lm.r_knee) + d(prevLm.r_knee, lm.l_knee);
+  if (!(swap < keep * 0.6)) return lm;
+  const out = { ...lm };
+  for (const k of LEG_KEYS) {
+    const l = lm['l_' + k], r = lm['r_' + k];
+    if (l && r) { out['l_' + k] = r; out['r_' + k] = l; }
+  }
+  return out;
+}
+
 /* ---------- 数値ユーティリティ（common.py 移植） ---------- */
 export function fnum(row, key) {
   const v = row ? row[key] : null;

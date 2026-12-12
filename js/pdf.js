@@ -1,7 +1,17 @@
 /* 解析結果PDF（端末内だけで生成。外部ライブラリなし）。
  * A4ページをcanvasに描いてJPEGとして埋め込む方式。日本語はcanvas描画
  * なのでフォント埋め込み問題がなく、200dpi相当で文字も鮮明。
- * デザインはサイトと同じGoogle/Materialトークンを使う。 */
+ *
+ * デザイン方針（2026-12-12 ユーザー指摘で全面見直し）:
+ * Web版の見た目をそのまま印刷したようなPDFにする。
+ * - サイトと同じMaterialトークン（配色・角丸カード・ピルチップ・極性色）
+ * - 余白は8px刻みのスケールで統一。カード内パディングは56px
+ * - 枠の高さは固定せず、テキストを実測してから描く
+ *   （固定高さだと文字量で下が空いたり詰まったりして崩れるため）
+ * - 日本語の行間は1.6前後。見出しだけがページ末に残らないよう
+ *   次のブロックと一緒に改ページ判定する
+ * - 場面カードはWebデスクトップと同じ2列グリッド
+ */
 import { FONT_STACK, wrapText, eventTableRows, isOut, fmtVal, rangeText } from './render.js';
 
 export const PDF_TOKENS = {
@@ -10,20 +20,37 @@ export const PDF_TOKENS = {
   onPrimaryContainer: '#041E49',
   background: '#F8F9FA',
   surface: '#FFFFFF',
+  surfaceContainerLow: '#F0F4F9',
+  surfaceContainer: '#E9EEF6',
   onSurface: '#1F1F1F',
   onSurfaceVariant: '#444746',
+  outline: '#747775',
   outlineVariant: '#C4C7C5',
   good: '#146C2E',
   goodBg: '#D3E8D2',
+  goodDark: '#0D4D20',
   bad: '#B3261E',
   badBg: '#F9DEDC',
+  badDark: '#7A1A14',
   infoBg: '#D3E3FD',
 };
 
 const PAGE_W = 1654; // A4 210mm @200dpi
 const PAGE_H = 2339; // A4 297mm @200dpi
-const MARGIN = 110;
+const MARGIN = 120; // 約15mm
 const CONTENT_W = PAGE_W - MARGIN * 2;
+const FOOTER_H = 96; // フッター分の確保
+const CARD_PAD = 56;
+const CARD_R = 48;
+const SECTION_GAP = 64; // セクション間
+const BLOCK_GAP = 36; // カード間
+
+/* 文字サイズ（200dpi換算。36px ≒ 13pt） */
+const FS = {
+  title: 92, h2: 46, h3: 38, body: 36, small: 32, caption: 28,
+  table: 32, tableHead: 28, chip: 29,
+};
+const LH = 1.6; // 日本語本文の行間
 
 function rr(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -40,76 +67,182 @@ function makePage() {
   return { canvas: c, ctx, y: MARGIN };
 }
 
-function text(ctx, str, x, y, { size = 34, weight = 400, color = PDF_TOKENS.onSurface } = {}) {
+function setFont(ctx, size, weight = 400) {
   ctx.font = `${weight} ${size}px ${FONT_STACK}`;
+}
+
+function text(ctx, str, x, y, { size = FS.body, weight = 400, color = PDF_TOKENS.onSurface } = {}) {
+  setFont(ctx, size, weight);
   ctx.fillStyle = color;
   ctx.fillText(str, x, y);
   return ctx.measureText(str).width;
 }
 
-function wrapped(ctx, str, x, y, maxW, opts = {}) {
-  const size = opts.size || 34;
-  ctx.font = `${opts.weight || 400} ${size}px ${FONT_STACK}`;
-  const lines = wrapText(ctx, str, maxW);
-  lines.forEach((ln, i) => text(ctx, ln, x, y + i * size * 1.45, opts));
-  return lines.length * size * 1.45;
+function measureWidth(ctx, str, size, weight = 400) {
+  setFont(ctx, size, weight);
+  return ctx.measureText(str).width;
 }
 
+/* 折り返し行を返す（描画前の実測用） */
+function linesOf(ctx, str, maxW, size, weight = 400) {
+  setFont(ctx, size, weight);
+  return wrapText(ctx, str, maxW);
+}
+
+function blockH(lineCount, size, lh = LH) {
+  return Math.round(lineCount * size * lh);
+}
+
+/* 折り返しテキストを描き、消費した高さを返す */
+function wrapped(ctx, str, x, y, maxW, opts = {}) {
+  const size = opts.size || FS.body;
+  const lh = opts.lh || LH;
+  const lines = linesOf(ctx, str, maxW, size, opts.weight || 400);
+  lines.forEach((ln, i) => text(ctx, ln, x, y + Math.round(i * size * lh), opts));
+  return blockH(lines.length, size, lh);
+}
+
+/* 白カード（柔らかい影＋細い枠）。Webの .card と同じ見え方 */
+function card(ctx, x, y, w, h, { fill = PDF_TOKENS.surface, stroke = true, radius = CARD_R } = {}) {
+  ctx.save();
+  ctx.shadowColor = 'rgba(31,31,31,0.10)';
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 8;
+  rr(ctx, x, y, w, h, radius);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.restore();
+  if (stroke) {
+    rr(ctx, x, y, w, h, radius);
+    ctx.strokeStyle = PDF_TOKENS.outlineVariant;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+}
+
+function chipWidth(ctx, label) {
+  return Math.round(measureWidth(ctx, label, FS.chip, 500)) + 72;
+}
+
+/* ピルチップ（ドット＋ラベル）。Webの .chip と同じ */
 function chip(ctx, label, x, y, tone) {
-  const size = 30;
-  ctx.font = `600 ${size}px ${FONT_STACK}`;
-  const w = ctx.measureText(label).width + 64;
-  const h = 52;
+  const h = 56;
+  const w = chipWidth(ctx, label);
   const bg = tone === 'good' ? PDF_TOKENS.goodBg
     : tone === 'bad' ? PDF_TOKENS.badBg : PDF_TOKENS.infoBg;
-  const fg = tone === 'good' ? '#0D4D20' : tone === 'bad' ? '#7A1A14' : PDF_TOKENS.onPrimaryContainer;
+  const fg = tone === 'good' ? PDF_TOKENS.goodDark
+    : tone === 'bad' ? PDF_TOKENS.badDark : PDF_TOKENS.onPrimaryContainer;
   rr(ctx, x, y, w, h, h / 2);
   ctx.fillStyle = bg; ctx.fill();
   ctx.beginPath();
-  ctx.arc(x + 28, y + h / 2, 8, 0, Math.PI * 2);
+  ctx.arc(x + 30, y + h / 2, 8, 0, Math.PI * 2);
   ctx.fillStyle = tone === 'good' ? PDF_TOKENS.good
     : tone === 'bad' ? PDF_TOKENS.bad : PDF_TOKENS.primary;
   ctx.fill();
-  text(ctx, label, x + 46, y + 8, { size, weight: 600, color: fg });
+  // チップ高さに対して文字の上下中心が合うよう、字面の高さ分だけ下げる
+  text(ctx, label, x + 50, y + Math.round((h - FS.chip) / 2) + 1,
+    { size: FS.chip, weight: 500, color: fg });
   return w;
 }
 
-/* 表を描く。cols: [{w, align}], rows: [[{text,color,weight}], ...] */
-function drawTable(ctx, x, y, cols, header, rows) {
-  const rowH = 62;
+/* 順位バッジ（Webの .rank-badge）。1位はprimary、2位以降は淡い面 */
+function rankBadge(ctx, rank, x, y) {
+  const label = `${rank}位`;
+  const size = 30;
+  const h = 52;
+  const w = Math.round(measureWidth(ctx, label, size, 700)) + 44;
+  rr(ctx, x, y, w, h, h / 2);
+  ctx.fillStyle = rank === 1 ? PDF_TOKENS.primary : PDF_TOKENS.surfaceContainer;
+  ctx.fill();
+  text(ctx, label, x + 22, y + Math.round((h - size) / 2) + 1,
+    { size, weight: 700, color: rank === 1 ? '#FFFFFF' : PDF_TOKENS.onSurfaceVariant });
+  return w;
+}
+
+function hairline(ctx, x, y, w, color = PDF_TOKENS.surfaceContainer) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.stroke();
+}
+
+/* 表。cols: [{w, align}], rows: [[{text,color,weight}|string, ...], ...]
+ * Webの table.stats と同じ：見出しは小さく淡色、行の区切りは淡い線、
+ * 見出し下だけ少し濃い線。セル内パディングは左右16px。 */
+/* 行の高さを実測する（wrap指定の列は折り返して行が伸びる） */
+function tableRowHeights(ctx, cols, header, rows, opts = {}) {
+  const rowH = opts.rowH || 70;
+  const size = opts.size || FS.table;
+  const padX = opts.padX ?? 16;
+  const heightOf = (cells, isHeader) => {
+    let maxLines = 1;
+    cells.forEach((cell, i) => {
+      if (!cols[i].wrap) return;
+      const str = typeof cell === 'string' ? cell : cell.text;
+      const weight = isHeader ? 500 : (typeof cell === 'object' && cell.weight) || 400;
+      const fs = isHeader ? (opts.headSize || FS.tableHead) : size;
+      maxLines = Math.max(maxLines,
+        linesOf(ctx, str, cols[i].w - padX * 2, fs, weight).length);
+    });
+    return maxLines <= 1 ? rowH
+      : Math.max(rowH, Math.round(maxLines * size * 1.45) + 24);
+  };
+  return [heightOf(header, true), ...rows.map((r) => heightOf(r, false))];
+}
+
+function tableHeight(ctx, cols, header, rows, opts = {}) {
+  return tableRowHeights(ctx, cols, header, rows, opts).reduce((a, h) => a + h, 0);
+}
+
+function drawTable(ctx, x, y, cols, header, rows, opts = {}) {
+  const size = opts.size || FS.table;
+  const headSize = opts.headSize || FS.tableHead;
+  const padX = opts.padX ?? 16;
+  const totalW = cols.reduce((a, c) => a + c.w, 0);
+  const heights = tableRowHeights(ctx, cols, header, rows, opts);
   let cy = y;
-  const drawRow = (cells, isHeader) => {
+  const drawRow = (cells, isHeader, rowH) => {
     let cx = x;
     cells.forEach((cell, i) => {
       const col = cols[i];
       const str = typeof cell === 'string' ? cell : cell.text;
       const color = isHeader ? PDF_TOKENS.onSurfaceVariant
         : (typeof cell === 'object' && cell.color) || PDF_TOKENS.onSurface;
-      const weight = isHeader ? 600 : (typeof cell === 'object' && cell.weight) || 400;
-      ctx.font = `${weight} 32px ${FONT_STACK}`;
-      ctx.fillStyle = color;
-      const tw = ctx.measureText(str).width;
-      const tx = col.align === 'right' ? cx + col.w - tw - 12 : cx + 12;
-      ctx.fillText(str, tx, cy + 12);
+      const weight = isHeader ? 500 : (typeof cell === 'object' && cell.weight) || 400;
+      const fs = isHeader ? headSize : size;
+      if (col.wrap) {
+        const lines = linesOf(ctx, str, col.w - padX * 2, fs, weight);
+        const textH = Math.round(lines.length * fs * 1.45);
+        lines.forEach((ln, li) => {
+          text(ctx, ln, cx + padX,
+            cy + Math.round((rowH - textH) / 2) + li * Math.round(fs * 1.45),
+            { size: fs, weight, color });
+        });
+      } else {
+        const tw = measureWidth(ctx, str, fs, weight);
+        const tx = col.align === 'right' ? cx + col.w - tw - padX : cx + padX;
+        text(ctx, str, tx, cy + Math.round((rowH - fs) / 2) + 1,
+          { size: fs, weight, color });
+      }
       cx += col.w;
     });
     cy += rowH;
-    ctx.strokeStyle = PDF_TOKENS.outlineVariant;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(x, cy);
-    ctx.lineTo(x + cols.reduce((a, c) => a + c.w, 0), cy);
-    ctx.stroke();
+    hairline(ctx, x, cy, totalW,
+      isHeader ? PDF_TOKENS.outlineVariant : PDF_TOKENS.surfaceContainer);
   };
-  drawRow(header, true);
-  rows.forEach((r) => drawRow(r, false));
+  drawRow(header, true, heights[0]);
+  rows.forEach((r, i) => drawRow(r, false, heights[i + 1]));
   return cy;
 }
 
+/* セクション見出し（Webの .card h2）。描画後のyを返す */
 function sectionTitle(ctx, str, x, y) {
-  text(ctx, str, x, y, { size: 44, weight: 600 });
-  return y + 72;
+  text(ctx, str, x, y, { size: FS.h2, weight: 500 });
+  return y + Math.round(FS.h2 * 1.3) + 28;
 }
+const SECTION_TITLE_H = Math.round(FS.h2 * 1.3) + 28;
 
 /* 解析結果をA4ページ群（canvas配列）に描く。
  * eventImages: 場面カードのcanvas（eventsと同じ順、無ければnull） */
@@ -118,91 +251,124 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
   const pages = [];
   let page = makePage();
   pages.push(page);
+  const ctx = () => page.ctx;
+  const bottomLimit = PAGE_H - MARGIN - FOOTER_H;
+  /* h が入らなければ改ページ。ページ先頭では改ページしない */
   const ensure = (h) => {
-    if (page.y + h > PAGE_H - MARGIN - 60) {
+    if (page.y > MARGIN && page.y + h > bottomLimit) {
       page = makePage();
       pages.push(page);
     }
   };
-  const ctx = () => page.ctx;
+  const innerW = CONTENT_W - CARD_PAD * 2;
 
-  /* --- ヘッダー（サイトと同じ） --- */
+  /* --- ヘッダー（サイトと同じ：eyebrow → 大きな名前 → 補足） --- */
   ctx().font = `700 30px ${FONT_STACK}`;
   ctx().fillStyle = T.primary;
   try { ctx().letterSpacing = '10px'; } catch { /* 非対応でも可 */ }
   ctx().fillText('SPRINT & KICK', MARGIN, page.y);
   try { ctx().letterSpacing = '0px'; } catch { /* noop */ }
-  page.y += 56;
-  let x = MARGIN;
-  x += text(ctx(), 'Form ', x, page.y, { size: 92, weight: 600 });
-  text(ctx(), 'Analyzer', x, page.y, { size: 92, weight: 600, color: T.primary });
-  page.y += 126;
+  page.y += 64;
+  let hx = MARGIN;
+  hx += text(ctx(), 'Form ', hx, page.y, { size: FS.title, weight: 600 });
+  text(ctx(), 'Analyzer', hx, page.y, { size: FS.title, weight: 600, color: T.primary });
+  page.y += Math.round(FS.title * 1.18) + 20;
   const modeLabel = mode === 'kick' ? 'キック' : 'スプリント';
   text(ctx(), `${modeLabel}の解析結果　${dateText}`, MARGIN, page.y,
-    { size: 36, color: T.onSurfaceVariant });
-  page.y += 76;
+    { size: FS.body, color: T.onSurfaceVariant });
+  page.y += blockH(1, FS.body) + 48;
 
-  /* --- 意識ポイント（primary-container面） --- */
-  const cueH = 300;
-  ensure(cueH + 40);
-  rr(ctx(), MARGIN, page.y, CONTENT_W, cueH, 56);
-  ctx().fillStyle = T.primaryContainer; ctx().fill();
-  text(ctx(), '意識ポイント', MARGIN + 56, page.y + 44,
-    { size: 32, weight: 600, color: T.onPrimaryContainer });
-  wrapped(ctx(), result.cue || '', MARGIN + 56, page.y + 96, CONTENT_W - 112,
-    { size: 62, weight: 600, color: T.onPrimaryContainer });
-  if (result.cueDesc) {
-    wrapped(ctx(), result.cueDesc, MARGIN + 56, page.y + 196, CONTENT_W - 112,
-      { size: 34, color: T.onPrimaryContainer });
+  /* --- 意識ポイント（primary-container面。Webの .cue-box と同じ中央寄せ） --- */
+  {
+    const cueSize = 64;
+    const cueLines = linesOf(ctx(), result.cue || '', innerW, cueSize, 500);
+    const descLines = result.cueDesc
+      ? linesOf(ctx(), result.cueDesc, Math.min(innerW, 1180), FS.small) : [];
+    const h = 52 + 30 + 16 // 上パディング＋ラベル＋間隔
+      + blockH(cueLines.length, cueSize, 1.4)
+      + (descLines.length ? 24 + blockH(descLines.length, FS.small, 1.7) : 0)
+      + 52;
+    ensure(h + BLOCK_GAP);
+    card(ctx(), MARGIN, page.y, CONTENT_W, h,
+      { fill: T.primaryContainer, stroke: false, radius: 56 });
+    let cy = page.y + 52;
+    // ラベルは中央・字間あり（Web .cue-label）
+    const label = '意識ポイント';
+    ctx().font = `600 30px ${FONT_STACK}`;
+    try { ctx().letterSpacing = '3px'; } catch { /* noop */ }
+    const lw = ctx().measureText(label).width + 3 * label.length;
+    ctx().fillStyle = T.onPrimaryContainer;
+    ctx().fillText(label, MARGIN + (CONTENT_W - lw) / 2, cy);
+    try { ctx().letterSpacing = '0px'; } catch { /* noop */ }
+    cy += 30 + 16;
+    for (const ln of cueLines) {
+      const w = measureWidth(ctx(), ln, cueSize, 500);
+      text(ctx(), ln, MARGIN + (CONTENT_W - w) / 2, cy,
+        { size: cueSize, weight: 500, color: T.onPrimaryContainer });
+      cy += Math.round(cueSize * 1.4);
+    }
+    if (descLines.length) {
+      cy += 24;
+      const descW = Math.min(innerW, 1180);
+      const dx = MARGIN + (CONTENT_W - descW) / 2;
+      for (const ln of descLines) {
+        text(ctx(), ln, dx, cy, { size: FS.small, color: T.onPrimaryContainer });
+        cy += Math.round(FS.small * 1.7);
+      }
+    }
+    page.y += h + BLOCK_GAP;
   }
-  page.y += cueH + 48;
 
-  /* --- いい点 / 悪い点 --- */
-  for (const n of result.notes || []) {
-    ensure(130);
-    const tone = n.chip === 'いい点' ? 'good' : n.chip === '悪い点' ? 'bad' : 'info';
-    chip(ctx(), n.chip, MARGIN, page.y, tone);
-    const color = tone === 'good' ? T.good : tone === 'bad' ? T.bad : T.onSurface;
-    const h = wrapped(ctx(), n.text, MARGIN + 260, page.y + 6, CONTENT_W - 260,
-      { size: 34, color });
-    page.y += Math.max(72, h) + 28;
+  /* --- いい点 / 悪い点（白カードの中に、区切り線つきで並べる） --- */
+  const notes = result.notes || [];
+  if (notes.length) {
+    const rows = notes.map((n) => {
+      const tone = n.chip === 'いい点' ? 'good' : n.chip === '悪い点' ? 'bad' : 'info';
+      const textW = innerW - chipWidth(ctx(), n.chip) - 28;
+      const lines = linesOf(ctx(), n.text, textW, FS.body, 500);
+      return { n, tone, lines, h: Math.max(56, blockH(lines.length, FS.body)) };
+    });
+    const cardH = CARD_PAD * 2
+      + rows.reduce((a, r) => a + r.h, 0)
+      + (rows.length - 1) * 44; // 区切り線の上下余白
+    ensure(cardH + BLOCK_GAP);
+    card(ctx(), MARGIN, page.y, CONTENT_W, cardH);
+    let cy = page.y + CARD_PAD;
+    rows.forEach((r, i) => {
+      if (i > 0) {
+        cy += 22;
+        hairline(ctx(), MARGIN + CARD_PAD, cy, innerW);
+        cy += 22;
+      }
+      const cw = chip(ctx(), r.n.chip, MARGIN + CARD_PAD, cy, r.tone);
+      const color = r.tone === 'good' ? T.good : r.tone === 'bad' ? T.bad : T.onSurface;
+      r.lines.forEach((ln, li) => {
+        text(ctx(), ln, MARGIN + CARD_PAD + cw + 28,
+          cy + li * Math.round(FS.body * LH) + 2,
+          { size: FS.body, weight: 500, color });
+      });
+      cy += r.h;
+    });
+    page.y += cardH + BLOCK_GAP;
   }
-  page.y += 12;
 
-  /* --- 課題・おすすめドリル --- */
+  /* --- 課題の順位とおすすめドリル --- */
   const issues = (result.guidance && result.guidance.issues) || [];
   if (issues.length) {
-    ensure(120);
+    // 見出し＋最初のカードが一緒に入るかで改ページ判定（見出し孤立防止）
+    const firstH = issueCardHeight(ctx(), issues[0], 0, innerW);
+    ensure(SECTION_TITLE_H + firstH + BLOCK_GAP);
     page.y = sectionTitle(ctx(), '課題の順位とおすすめドリル', MARGIN, page.y);
     issues.forEach((g, gi) => {
-      const rank = g.rank || gi + 1;
-      const lines = gi < 2 ? [
-        [`${rank}位　課題：${g.label}${g.valueText ? `（${g.valueText}）` : ''}`, 600, T.onSurface],
-        [`おすすめドリル：${g.drill}`, 400, T.onSurface],
-        [`意識ポイント「${g.point}」`, 400, T.onSurface],
-        ...(g.pointDesc ? [[g.pointDesc, 400, T.onSurfaceVariant]] : []),
-        [`次回チェックする数値：${g.checkText}`, 400, T.onSurface],
-        [`動きの目安：${g.guide}`, 400, T.onSurfaceVariant],
-        ...(g.dont ? [[`やらないこと：${g.dont}`, 400, T.onSurfaceVariant]] : []),
-      ] : [
-        [`${rank}位　${g.label}${g.valueText ? `（${g.valueText}）` : ''}`, 600, T.onSurface],
-        [`次回チェックする数値：${g.checkText}`, 400, T.onSurfaceVariant],
-      ];
-      ensure(90 + lines.length * 52);
-      rr(ctx(), MARGIN, page.y, CONTENT_W, 56 + lines.length * 52, 40);
-      ctx().fillStyle = T.surface; ctx().fill();
-      ctx().strokeStyle = T.outlineVariant; ctx().lineWidth = 2; ctx().stroke();
-      let ly = page.y + 30;
-      for (const [str, weight, color] of lines) {
-        ly += wrapped(ctx(), str, MARGIN + 48, ly, CONTENT_W - 96, { size: 34, weight, color });
-      }
-      page.y += 56 + lines.length * 52 + 36;
+      const h = issueCardHeight(ctx(), g, gi, innerW);
+      ensure(h + BLOCK_GAP);
+      drawIssueCard(ctx(), g, gi, MARGIN, page.y, CONTENT_W);
+      page.y += h + BLOCK_GAP;
     });
+    page.y += SECTION_GAP - BLOCK_GAP;
   }
 
   /* --- 数値 --- */
-  ensure(160);
-  page.y = sectionTitle(ctx(), '数値', MARGIN, page.y);
   if (mode === 'sprint') {
     const toneCell = (v, range, str) => ({
       text: str,
@@ -224,106 +390,278 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
           : toneCell(r.value, r.range, fmtVal(r.value, r.unit)),
         '—', rangeText(r.range, r.unit)]);
     }
-    ensure(62 * (rows.length + 1) + 40);
-    page.y = drawTable(ctx(), MARGIN, page.y,
-      [{ w: 560 }, { w: 300, align: 'right' }, { w: 300, align: 'right' }, { w: 274, align: 'right' }],
-      ['項目', 'L', 'R', '目安'], rows) + 48;
+    const cols = [{ w: 470, wrap: true }, { w: 250, align: 'right' },
+      { w: 300, align: 'right' }, { w: 282, align: 'right' }];
+    const cardH = CARD_PAD * 2 + tableHeight(ctx(), cols, ['項目', 'L', 'R', '目安'], rows);
+    ensure(SECTION_TITLE_H + cardH + BLOCK_GAP);
+    page.y = sectionTitle(ctx(), '数値', MARGIN, page.y);
+    card(ctx(), MARGIN, page.y, CONTENT_W, cardH);
+    drawTable(ctx(), MARGIN + CARD_PAD, page.y + CARD_PAD,
+      cols, ['項目', 'L', 'R', '目安'], rows);
+    page.y += cardH + SECTION_GAP;
   } else if (result.kick) {
     const k = result.kick;
-    const head = [];
-    if (k.estBall) head.push(`推定キック速度 約${k.estBall.center}km/h（${k.estBall.low}〜${k.estBall.high}km/h、暫定換算）／足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'}m/s`);
-    head.push(`最後の一歩の速さ ${k.lastStepSpeed !== null ? k.lastStepSpeed.toFixed(1) + 'm/s' : '—'}／軸足のすね角度 ${k.supportShin !== null ? Math.round(k.supportShin) + '°' : '—'}`);
-    head.push(`${k.sideLabel}のキック ${k.trials}回／撮影角度：${k.angleLabel}`
-      + (k.hasPrev ? '／前回比は同じ側の前回記録との差' : '／前回の記録なし（次回から変化が見られます）'));
-    for (const line of head) {
-      ensure(70);
-      page.y += wrapped(ctx(), line, MARGIN, page.y, CONTENT_W, { size: 36, weight: 500 }) + 16;
+    ensure(SECTION_TITLE_H + 320);
+    page.y = sectionTitle(ctx(), '数値', MARGIN, page.y);
+    // 主指標（Webの .kick-speed / .kick-main と同じ2面）
+    const halfW = (CONTENT_W - BLOCK_GAP) / 2;
+    const headH = 300;
+    ensure(headH + BLOCK_GAP);
+    card(ctx(), MARGIN, page.y, halfW, headH,
+      { fill: T.primaryContainer, stroke: false, radius: 44 });
+    card(ctx(), MARGIN + halfW + BLOCK_GAP, page.y, halfW, headH,
+      { fill: T.surfaceContainerLow, stroke: false, radius: 44 });
+    let cy = page.y + 48;
+    text(ctx(), '推定キック速度', MARGIN + 48, cy,
+      { size: FS.small, weight: 500, color: T.onPrimaryContainer });
+    cy += 56;
+    if (k.estBall) {
+      let vx = MARGIN + 48;
+      vx += text(ctx(), `約${k.estBall.center}`, vx, cy,
+        { size: 88, weight: 500, color: T.onPrimaryContainer });
+      text(ctx(), ' km/h', vx, cy + 36,
+        { size: 36, weight: 500, color: T.onPrimaryContainer });
+      cy += 116;
+      text(ctx(), `${k.estBall.low}〜${k.estBall.high} km/h（暫定換算）`,
+        MARGIN + 48, cy, { size: FS.small, color: T.onPrimaryContainer });
+      cy += 48;
+      text(ctx(), `足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'} m/s`,
+        MARGIN + 48, cy, { size: FS.small, color: T.onPrimaryContainer });
+    } else {
+      text(ctx(), '判定保留', MARGIN + 48, cy,
+        { size: 56, weight: 500, color: T.onPrimaryContainer });
     }
+    const mainRows = [
+      ['最後の一歩の速さ', k.lastStepSpeed !== null ? k.lastStepSpeed.toFixed(1) + ' m/s' : '—'],
+      ['軸足のすね角度', k.supportShin !== null ? Math.round(k.supportShin) + '°' : '—'],
+      ['蹴った足', `${k.sideLabel}（${k.trials}回）`],
+      ['撮影角度', k.angleLabel],
+    ];
+    let my = page.y + 52;
+    for (const [label, value] of mainRows) {
+      text(ctx(), label, MARGIN + halfW + BLOCK_GAP + 48, my,
+        { size: FS.small, color: T.onSurfaceVariant });
+      const vw = measureWidth(ctx(), value, 38, 500);
+      text(ctx(), value, MARGIN + CONTENT_W - 48 - vw, my - 4,
+        { size: 38, weight: 500 });
+      my += 62;
+    }
+    page.y += headH + BLOCK_GAP;
+    const prevNote = k.hasPrev
+      ? '前回比は同じ側の前回記録との差です。'
+      : '前回の記録はありません。次回から変化が見られます。';
+    page.y += wrapped(ctx(), prevNote, MARGIN, page.y, CONTENT_W,
+      { size: FS.small, color: T.onSurfaceVariant }) + 28;
+
     const rows = (result.summaryRows || []).map((r) => [
       r.label,
       r.holdText ? { text: r.holdText, color: T.onSurfaceVariant }
         : fmtVal(r.value, r.unit) + (r.reference ? '（参考）' : ''),
       r.holdText || r.diff === null || r.diff === undefined ? '—'
         : (r.diff > 0 ? '+' : '') + (Number.isInteger(r.diff) ? r.diff : r.diff.toFixed(1)) + (r.unit || ''),
-      r.note || '',
+      { text: r.note || '', color: T.onSurfaceVariant },
     ]);
-    ensure(62 * (rows.length + 1) + 40);
-    page.y = drawTable(ctx(), MARGIN, page.y,
-      [{ w: 470 }, { w: 330, align: 'right' }, { w: 240, align: 'right' }, { w: 394 }],
-      ['項目', '値（中央値）', '前回比', '見方'], rows) + 36;
+    const cols = [{ w: 400, wrap: true }, { w: 260, align: 'right' },
+      { w: 170, align: 'right' }, { w: 472, wrap: true }];
+    const tableOpts = { size: 29, headSize: 26, rowH: 64 };
+    const cardH = CARD_PAD * 2
+      + tableHeight(ctx(), cols, ['項目', '値（中央値）', '前回比', '見方'], rows, tableOpts);
+    ensure(cardH + BLOCK_GAP);
+    card(ctx(), MARGIN, page.y, CONTENT_W, cardH);
+    drawTable(ctx(), MARGIN + CARD_PAD, page.y + CARD_PAD,
+      cols, ['項目', '値（中央値）', '前回比', '見方'], rows, tableOpts);
+    page.y += cardH + BLOCK_GAP;
+
     if (k.chain) {
-      ensure(200);
+      const jLines = linesOf(ctx(), k.chain.judgment, innerW, 38, 500);
+      const peakText = 'ピークの時刻（インパクト比）：'
+        + k.chain.peaks.map((p) => `${p.label} ${p.ms}ms`).join('／');
+      const pLines = linesOf(ctx(), peakText, innerW, FS.small);
+      const chainH = CARD_PAD * 2 + blockH(jLines.length, 38, 1.5)
+        + 20 + blockH(pLines.length, FS.small);
+      ensure(SECTION_TITLE_H + chainH + BLOCK_GAP);
       page.y = sectionTitle(ctx(), '力の伝わり', MARGIN, page.y);
-      page.y += wrapped(ctx(), k.chain.judgment, MARGIN, page.y, CONTENT_W, { size: 36 }) + 12;
-      page.y += wrapped(ctx(),
-        'ピークの時刻（インパクト比）：' + k.chain.peaks.map((p) => `${p.label} ${p.ms}ms`).join('／'),
-        MARGIN, page.y, CONTENT_W, { size: 34, color: T.onSurfaceVariant }) + 40;
+      card(ctx(), MARGIN, page.y, CONTENT_W, chainH);
+      let jy = page.y + CARD_PAD;
+      jy += wrapped(ctx(), k.chain.judgment, MARGIN + CARD_PAD, jy, innerW,
+        { size: 38, weight: 500, lh: 1.5 }) + 20;
+      wrapped(ctx(), peakText, MARGIN + CARD_PAD, jy, innerW,
+        { size: FS.small, color: T.onSurfaceVariant });
+      page.y += chainH + SECTION_GAP;
+    } else {
+      page.y += SECTION_GAP - BLOCK_GAP;
     }
   }
 
-  /* --- 場面ごとのチェック --- */
+  /* --- 場面ごとのチェック（Webデスクトップと同じ2列グリッド） --- */
   const events = result.events || [];
   if (events.length) {
-    ensure(140);
+    const colW = (CONTENT_W - BLOCK_GAP) / 2;
+    const cards = events.map((ev, i) => sceneCardLayout(ctx(), ev, eventImages[i], result, colW));
+    ensure(SECTION_TITLE_H + Math.max(cards[0].h, (cards[1] || cards[0]).h));
     page.y = sectionTitle(ctx(), '場面ごとのチェック', MARGIN, page.y);
-    events.forEach((ev, i) => {
-      const img = eventImages[i];
-      const rows = eventTableRows(ev, result.metricFn);
-      // 画像は等倍（全画面の画角のまま、切り取り・拡大なし）。
-      // 高さは画像の縦横比から決める（2026-12-12 ユーザー指摘）。
-      const imgBoxW = CONTENT_W - 96;
-      const imgDrawH = img ? Math.round(imgBoxW * img.height / img.width) : 0;
-      const imgH = img ? imgDrawH + 40 : 0;
-      const textH = 70 + ev.lines.length * 56 + 62 * (rows.length + 1);
-      ensure(imgH + textH + 80);
-      // カード面
-      rr(ctx(), MARGIN, page.y, CONTENT_W, imgH + textH + 56, 48);
-      ctx().fillStyle = T.surface; ctx().fill();
-      ctx().strokeStyle = T.outlineVariant; ctx().lineWidth = 2; ctx().stroke();
-      let cy = page.y + 36;
-      text(ctx(), `${ev.label}　${ev.timeS.toFixed(1)}秒`, MARGIN + 48, cy,
-        { size: 40, weight: 600 });
-      cy += 70;
-      if (img) {
-        // 角丸クリップで画像を等倍のまま貼る（cover切り取りはしない）
-        ctx().save();
-        rr(ctx(), MARGIN + 48, cy, imgBoxW, imgDrawH, 32);
-        ctx().clip();
-        ctx().drawImage(img, MARGIN + 48, cy, imgBoxW, imgDrawH);
-        ctx().restore();
-        cy += imgH;
-      }
-      const tones = ev.lineTones || [];
-      ev.lines.forEach((line, li) => {
-        const tone = tones[li] || 'neutral';
-        const color = tone === 'good' ? T.good : tone === 'bad' ? T.bad : T.onSurface;
-        ctx().fillStyle = tone === 'good' ? T.good : tone === 'bad' ? T.bad : T.outlineVariant;
-        ctx().fillRect(MARGIN + 48, cy + 6, 8, 44);
-        cy += wrapped(ctx(), line, MARGIN + 84, cy, CONTENT_W - 140, { size: 34, color }) + 8;
+    for (let i = 0; i < cards.length; i += 2) {
+      const pair = cards.slice(i, i + 2);
+      const rowH = Math.max(...pair.map((c) => c.h));
+      ensure(rowH + BLOCK_GAP);
+      pair.forEach((c, j) => {
+        drawSceneCard(ctx(), c, MARGIN + j * (colW + BLOCK_GAP), page.y, colW, rowH);
       });
-      cy += 16;
-      const cellOf = (str, tone, red) => ({
-        text: str,
-        color: (tone === 'bad' || red) ? T.bad : tone === 'good' ? T.good : T.onSurface,
-        weight: tone || red ? 700 : 400,
-      });
-      cy = drawTable(ctx(), MARGIN + 48, cy,
-        [{ w: 470 }, { w: 300, align: 'right' }, { w: 300, align: 'right' }, { w: 268, align: 'right' }],
-        ['項目', 'L', 'R', '目安'],
-        rows.map((r) => [r.label, cellOf(r.lText, r.toneL, r.redL),
-          cellOf(r.rText, r.toneR, r.redR), r.rangeText]));
-      page.y = cy + 84;
-    });
+      page.y += rowH + BLOCK_GAP;
+    }
   }
 
-  /* --- フッター（ページ番号） --- */
+  /* --- フッター（区切り線＋左に名前、右にページ番号） --- */
   pages.forEach((p, i) => {
-    text(p.ctx, `Sprint & Kick Form Analyzer　${i + 1} / ${pages.length}`,
-      MARGIN, PAGE_H - MARGIN + 20, { size: 28, color: T.onSurfaceVariant });
+    const fy = PAGE_H - MARGIN - 8;
+    hairline(p.ctx, MARGIN, fy - 36, CONTENT_W, PDF_TOKENS.outlineVariant);
+    text(p.ctx, 'Sprint & Kick Form Analyzer', MARGIN, fy,
+      { size: FS.caption, color: T.onSurfaceVariant });
+    const pn = `${i + 1} / ${pages.length}`;
+    const pw = measureWidth(p.ctx, pn, FS.caption);
+    text(p.ctx, pn, MARGIN + CONTENT_W - pw, fy,
+      { size: FS.caption, color: T.onSurfaceVariant });
   });
   return pages.map((p) => p.canvas);
 }
 
+/* 課題カードの中身（行の組み立て）。上位2件は詳細、3位以降は簡潔 */
+function issueLines(g, gi) {
+  if (gi < 2) {
+    return [
+      { label: '課題', value: `${g.label}${g.valueText ? `（${g.valueText}）` : ''}`, head: true },
+      { label: 'おすすめドリル', value: g.drill },
+      { label: '意識ポイント', value: `「${g.point}」` },
+      ...(g.pointDesc ? [{ value: g.pointDesc, variant: true }] : []),
+      { label: '次回チェックする数値', value: g.checkText },
+      { label: '動きの目安', value: g.guide, variant: true },
+      ...(g.dont ? [{ label: 'やらないこと', value: g.dont, variant: true }] : []),
+    ];
+  }
+  return [
+    { label: '課題', value: `${g.label}${g.valueText ? `（${g.valueText}）` : ''}`, head: true },
+    { label: '次回チェックする数値', value: g.checkText, variant: true },
+  ];
+}
+
+function issueLineText(l) {
+  return l.label ? `${l.label}：${l.value}` : l.value;
+}
+
+function issueCardHeight(ctx, g, gi, innerW) {
+  const lines = issueLines(g, gi);
+  let h = 44 * 2; // 上下パディング
+  lines.forEach((l, i) => {
+    const size = l.head ? 38 : l.variant ? FS.small : FS.body;
+    // 先頭行は順位バッジの分だけ幅が狭い
+    const w = innerW - (i === 0 ? 150 : 0);
+    h += blockH(linesOf(ctx, issueLineText(l), w, size, l.head ? 500 : 400).length, size, 1.65);
+    if (i < lines.length - 1) h += 10;
+  });
+  return h;
+}
+
+function drawIssueCard(ctx, g, gi, x, y, w) {
+  const T = PDF_TOKENS;
+  const rank = g.rank || gi + 1;
+  const innerW = w - CARD_PAD * 2;
+  const h = issueCardHeight(ctx, g, gi, innerW);
+  card(ctx, x, y, w, h, { fill: T.surfaceContainerLow, stroke: false, radius: 44 });
+  const lines = issueLines(g, gi);
+  let cy = y + 44;
+  lines.forEach((l, i) => {
+    const size = l.head ? 38 : l.variant ? FS.small : FS.body;
+    const weight = l.head ? 500 : 400;
+    const color = l.variant ? T.onSurfaceVariant : T.onSurface;
+    let tx = x + CARD_PAD;
+    let maxW = innerW;
+    if (i === 0) {
+      const bw = rankBadge(ctx, rank, tx, cy + 2);
+      tx += bw + 20;
+      maxW = innerW - bw - 20;
+    }
+    cy += wrapped(ctx, issueLineText(l), tx, cy, maxW,
+      { size, weight, color, lh: 1.65 });
+    if (i < lines.length - 1) cy += 10;
+  });
+  return h;
+}
+
+/* 場面カードのレイアウト計算（描画前に高さを確定させる） */
+function sceneCardLayout(ctx, ev, img, result, colW) {
+  const pad = 40;
+  const innerW = colW - pad * 2;
+  // 画像は等倍（カード画像の画角のまま、切り取り・拡大なし）
+  const imgH = img ? Math.round(colW * img.height / img.width) : 0;
+  const lineSize = 30;
+  const lineRows = (ev.lines || []).map((line, li) => {
+    const lines = linesOf(ctx, line, innerW - 32, lineSize);
+    return { line, lines, tone: (ev.lineTones || [])[li] || 'neutral' };
+  });
+  const linesH = lineRows.reduce(
+    (a, r) => a + blockH(r.lines.length, lineSize) + 14, 0) - (lineRows.length ? 14 : 0);
+  const rows = eventTableRows(ev, result.metricFn);
+  const tableH = tableHeight(ctx,
+    [{ w: 200 }, { w: 120 }, { w: 120 }, { w: 160 }],
+    ['項目', 'L', 'R', '目安'],
+    rows.map((r) => [r.label, r.lText, r.rText, r.rangeText]), { rowH: 56 });
+  const h = imgH + 36 + 44 + 20 + linesH + 28 + tableH + 40;
+  return { ev, img, imgH, pad, innerW, lineRows, rows, h };
+}
+
+function drawSceneCard(ctx, c, x, y, w, h) {
+  const T = PDF_TOKENS;
+  card(ctx, x, y, w, h, { radius: 44 });
+  let cy = y;
+  if (c.img) {
+    // 画像はカード上部に全面（Webの .ev canvas と同じ）。上だけ角丸
+    ctx.save();
+    ctx.beginPath();
+    try {
+      ctx.roundRect(x, y, w, c.imgH, [44, 44, 0, 0]);
+    } catch {
+      ctx.roundRect(x, y, w, c.imgH, 44);
+    }
+    ctx.clip();
+    ctx.drawImage(c.img, x, y, w, c.imgH);
+    ctx.restore();
+    cy += c.imgH;
+  }
+  cy += 36;
+  const tx = x + c.pad;
+  let titleW = text(ctx, c.ev.label, tx, cy, { size: 36, weight: 500 });
+  text(ctx, `　${c.ev.timeS.toFixed(1)}秒`, tx + titleW, cy + 6,
+    { size: FS.caption, color: T.onSurfaceVariant });
+  cy += 44 + 20;
+  for (const r of c.lineRows) {
+    const color = r.tone === 'good' ? T.good : r.tone === 'bad' ? T.bad : T.onSurface;
+    const barH = blockH(r.lines.length, 30);
+    ctx.fillStyle = r.tone === 'good' ? T.good
+      : r.tone === 'bad' ? T.bad : T.outlineVariant;
+    ctx.fillRect(tx, cy + 6, 6, barH - 10);
+    r.lines.forEach((ln, li) => {
+      text(ctx, ln, tx + 32, cy + li * Math.round(30 * LH),
+        { size: 30, color });
+    });
+    cy += barH + 14;
+  }
+  if (c.lineRows.length) cy -= 14;
+  cy += 28;
+  const cellOf = (str, tone, red) => ({
+    text: str,
+    color: (tone === 'bad' || red) ? T.bad : tone === 'good' ? T.good : T.onSurface,
+    weight: tone || red ? 700 : 400,
+  });
+  const labelW = Math.round(c.innerW * 0.30);
+  const valW = Math.round(c.innerW * 0.19);
+  drawTable(ctx, tx, cy,
+    [{ w: labelW }, { w: valW, align: 'right' }, { w: valW, align: 'right' },
+      { w: c.innerW - labelW - valW * 2, align: 'right' }],
+    ['項目', 'L', 'R', '目安'],
+    c.rows.map((r) => [r.label, cellOf(r.lText, r.toneL, r.redL),
+      cellOf(r.rText, r.toneR, r.redR), r.rangeText]),
+    { rowH: 56, size: 27, headSize: 25, padX: 8 });
+}
 /* canvasページ群をPDF（JPEG埋め込み）に組み立てる */
 export async function canvasesToPdfBlob(canvases) {
   const enc = new TextEncoder();

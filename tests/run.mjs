@@ -1,16 +1,16 @@
 /* 合成ランドマークによるユニットテスト
  * 実行: node tests/run.mjs
  */
-import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex } from '../js/metrics.js';
+import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
 import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents } from '../js/analysis.js';
 import { detectBall } from '../js/ball.js';
-import { parseMp4Fps, snapFps } from '../js/fps.js';
+import { parseMp4Fps, snapFps, effectiveSampleFps } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
 import { buildRealtimeTimeline, buildEventTimeline, classifyEventLines, pickMimeType, makeFilename, segmentRangesOf, timelineAt, prepareExportData } from '../js/video_export.js';
 import { fitRect, eventTableRows } from '../js/render.js';
 import { pdfFilename } from '../js/pdf.js';
-import { assessQuality } from '../js/pose.js';
+import { assessQuality, isBlackPixels } from '../js/pose.js';
 import { buildNotionText } from '../js/notion_copy.js';
 
 let pass = 0, fail = 0;
@@ -832,6 +832,54 @@ console.log('[notion] copy text');
   });
   ok(kickTxt.includes('推定球速kmh：82'), 'notion kick ball speed');
   ok(kickTxt.includes('種目・モード：キック'), 'notion kick mode');
+}
+
+console.log('[black frame detection]');
+{
+  const black = new Uint8ClampedArray(32 * 18 * 4);
+  for (let i = 3; i < black.length; i += 4) black[i] = 255;
+  ok(isBlackPixels(black) === true, 'all black is black');
+  const scene = new Uint8ClampedArray(32 * 18 * 4);
+  for (let i = 0; i < scene.length; i += 4) {
+    scene[i] = 90; scene[i + 1] = 140; scene[i + 2] = 70; scene[i + 3] = 255;
+  }
+  ok(isBlackPixels(scene) === false, 'grass scene is not black');
+  const dark = new Uint8ClampedArray(32 * 18 * 4);
+  for (let i = 0; i < dark.length; i += 4) {
+    const v = (i / 4) % 2 ? 30 : 5;
+    dark[i] = v; dark[i + 1] = v; dark[i + 2] = v; dark[i + 3] = 255;
+  }
+  ok(isBlackPixels(dark) === false, 'dark but varied is not black');
+}
+
+console.log('[effective sample fps / leg swap / speed sanity]');
+{
+  ok(effectiveSampleFps(30, 60, 60) === 30, 'normal 60fps video is realtime');
+  ok(effectiveSampleFps(30, 120, 120) === 30, 'normal 120fps video is realtime');
+  ok(effectiveSampleFps(30, 240, 30) === 240, '240 slow-mo played at 30');
+  ok(effectiveSampleFps(30, 120, 30) === 120, '120 slow-mo played at 30');
+  ok(effectiveSampleFps(30, 240, null) === 30, 'unknown playback assumes realtime');
+  ok(estimateBallSpeed(78.8) === null, 'absurd foot speed held');
+  ok(estimateBallSpeed(20) !== null, 'plausible foot speed shown');
+  const prev = {
+    l_hip:{x:.45,y:.5}, r_hip:{x:.55,y:.5},
+    l_knee:{x:.40,y:.7}, r_knee:{x:.60,y:.7},
+    l_ank:{x:.35,y:.9}, r_ank:{x:.65,y:.9},
+    l_heel:{x:.35,y:.92}, r_heel:{x:.65,y:.92},
+    l_foot:{x:.33,y:.92}, r_foot:{x:.67,y:.92},
+  };
+  // labels swapped in current frame (left leg reported on right side)
+  const swapped = {
+    l_hip:{x:.55,y:.5}, r_hip:{x:.45,y:.5},
+    l_knee:{x:.62,y:.7}, r_knee:{x:.38,y:.7},
+    l_ank:{x:.67,y:.9}, r_ank:{x:.33,y:.9},
+    l_heel:{x:.67,y:.92}, r_heel:{x:.33,y:.92},
+    l_foot:{x:.69,y:.92}, r_foot:{x:.31,y:.92},
+  };
+  const fixed = correctLegSwap(prev, swapped);
+  ok(Math.abs(fixed.l_ank.x - .33) < .001, 'leg swap corrected');
+  const normal = { ...prev, l_ank:{x:.36,y:.9}, r_ank:{x:.64,y:.9} };
+  ok(correctLegSwap(prev, normal) === normal, 'normal frame untouched');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

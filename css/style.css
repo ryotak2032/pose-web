@@ -298,3 +298,10 @@ td.cell-note{color:var(--on-surface-variant);font-size:13px}
 .clear-btn{border:none;background:rgba(255,255,255,.65);color:var(--on-primary-container);
   width:26px;height:26px;border-radius:999px;font-size:17px;line-height:1;cursor:pointer;padding:0}
 .clear-btn:hover{background:#fff}
+
+/* 動画カード内の生成進捗（自動生成・手動生成共通） */
+.gen-progress{display:flex;align-items:center;gap:12px;margin-top:14px}
+.gen-progress.hidden{display:none}
+.gen-progress .bar{flex:1}
+.gen-pct{font-size:15px;font-weight:500;color:var(--primary);font-variant-numeric:tabular-nums;min-width:44px;text-align:right}
+.gen-cancel{min-height:40px;padding:0 16px;font-size:14px}

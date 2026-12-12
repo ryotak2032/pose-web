@@ -861,6 +861,20 @@ function findKickTrials(rows, fpsSample, fpsReal, sideOverride = null, direction
     const contact = supportContact(rows, support, back, fpsSample);
     const step = lastStepStart(rows, support, contact, fpsSample);
     if (!(step <= contact && contact <= back && back < imp)) continue;
+    // 軸足の踏み込み（助走の一歩）をインパクトと誤認しないための条件
+    // （2026-12-12 実映像で発覚）:
+    // - バックスイング最大からインパクトまで最低2サンプルある
+    // - 腿がバックスイング位置から25°以上前へ振れている
+    // - インパクト時のつま先が軸足の足首と大きく離れた高さにない
+    if (imp - back < 2) continue;
+    if (isFinite(th[imp]) && isFinite(th[back]) && th[imp] - th[back] < 25) continue;
+    {
+      const toeY = col(rows, kick + '_toe_full_y')[imp];
+      const supY = col(rows, support + '_ankle_full_y')[imp];
+      const legPx = median(col(rows, 'leg_full_px')) || 0;
+      if (isFinite(toeY) && isFinite(supY) && legPx > 0
+        && Math.abs(toeY - supY) > legPx * 0.45) continue;
+    }
     trials.push({
       kick,
       support,
@@ -884,6 +898,9 @@ export function cmPerPx(rows, heightCm) {
 /* 推定キック速度（幅つき）。足の速さ（m/s）×換算係数 1.25–1.40（中心1.3、暫定） */
 export function estimateBallSpeed(footSpeedMs) {
   if (footSpeedMs === null || footSpeedMs === undefined || !isFinite(footSpeedMs)) return null;
+  // 人の足の速さとしてあり得ない値は出さない（判定保留）。
+  // トップ選手でも足速度は30m/s前後が上限の目安。
+  if (footSpeedMs > 35 || footSpeedMs < 2) return null;
   const S = KICK.speed;
   const kmh = (coef) => Math.round(footSpeedMs * coef * 3.6);
   return {
@@ -999,6 +1016,7 @@ function kickTrialMetrics(rows, t, fpsSample, fpsReal, opts) {
     }
     const v = vals.length ? Math.max(...vals) : null;
     if (v !== null && scale) lastStepSpeed = Math.round(Math.max(0, v) * scale) / 100;
+    if (lastStepSpeed !== null && lastStepSpeed > 12) lastStepSpeed = null; // あり得ない値は判定保留
   }
   // 軸足のすね角度（接地時。正=すねが後ろに倒れている＝ブレーキ）
   const supportShin = m(c, support + '_shin_angle_deg');
@@ -1022,8 +1040,17 @@ function kickTrialMetrics(rows, t, fpsSample, fpsReal, opts) {
       ay = m(c, support + '_ankle_full_y');
     if (ax !== null && ay !== null) {
       const bx = opts.ball.x * opts.videoW;
+      const by = opts.ball.y * opts.videoH;
       supportAP = Math.round(opts.direction * (ax - bx) * scale);
       supportLat = Math.round(Math.abs(ax - bx) * scale + 4);
+      // 妥当性チェック: 軸足から1m以上離れた「ボール」は誤検出とみなす
+      // （真っ黒な確認画面等でボール位置がずれた場合に -135cm のような
+      //  あり得ない値を出さないため）。判定保留にする。
+      if (Math.abs(supportAP) > 60 || supportLat > 80
+        || Math.abs(by - ay) * scale > 80) {
+        supportAP = null;
+        supportLat = null;
+      }
     }
   }
 
@@ -1054,7 +1081,8 @@ function kickTrialMetrics(rows, t, fpsSample, fpsReal, opts) {
       swingThrough = Math.round(Math.atan2(-(fy[i2] - fy[imp]), opts.direction * (fx[i2] - fx[imp])) * 180 / Math.PI);
     }
   }
-  const swingSpeedMs = Math.round(t.footSpeedPeak * legRealM * 10) / 10;
+  let swingSpeedMs = Math.round(t.footSpeedPeak * legRealM * 10) / 10;
+  if (!(swingSpeedMs >= 2 && swingSpeedMs <= 35)) swingSpeedMs = null; // あり得ない値は判定保留
   const chain = chainAnalysis(rows, t, fpsSample, fpsReal, opts.direction, opts.angle);
   return {
     lastStepSpeed,
@@ -1137,7 +1165,11 @@ function kickEventLines(kind, t, tm, angle) {
     if (gate('estSpeed') >= 2 && tm.estBall) {
       push('neutral', `推定キック速度 約${tm.estBall.center}km/h（${tm.estBall.low}〜${tm.estBall.high}km/h、暫定換算）`);
     }
-    push('neutral', `足の速さ ${tm.swingSpeedMs.toFixed(1)}m/s（インパクト推定）`);
+    if (tm.swingSpeedMs !== null) {
+      push('neutral', `足の速さ ${tm.swingSpeedMs.toFixed(1)}m/s（インパクト推定）`);
+    } else {
+      push('neutral', '足の速さは判定保留（撮影fpsの設定を確認してください）');
+    }
     if (tm.impactKnee !== null && gate('impactKnee') >= 0) {
       if (tm.impactKnee >= KICK.issue.impactKneeBentDeg) {
         push('good', `${kj}膝${Math.round(tm.impactKnee)}°、伸びて当たっている`);

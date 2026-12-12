@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex">
 <title>Sprint &amp; Kick Form Analyzer｜スプリントとキックのフォーム分析</title>
-<link rel="stylesheet" href="css/style.css?v=0.2.4">
+<link rel="stylesheet" href="css/style.css?v=0.2.5">
 </head>
 <body>
 
@@ -129,12 +129,17 @@
 
   <section class="card hidden" id="video-card">
     <h2>3. 動画</h2>
-    <p class="dl-note">作った動画はこの画面で再生でき、そのままダウンロードもできます。生成はこの端末の中で行われ、mp4形式（環境によりwebm）で保存されます。</p>
+    <p class="dl-note">解析が終わると自動で作り始めます（イベント動画→等速動画→骨格だけ動画の順）。できた動画はこの画面で再生でき、そのままダウンロードもできます。生成はこの端末の中で行われ、mp4形式（環境によりwebm）で保存されます。</p>
     <div class="video-grid">
       <div class="video-item" data-kind="realtime">
         <h3 class="dl-title">等速動画 <span class="dl-note" id="dl-realtime-note"></span></h3>
         <p class="dl-note">骨格つきの実時間再生です。</p>
         <video class="video-preview hidden" id="preview-realtime" controls playsinline preload="metadata"></video>
+        <div class="gen-progress hidden" id="gen-progress-realtime">
+          <div class="bar" role="progressbar" aria-label="等速動画生成の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="gen-track-realtime"><i id="gen-bar-realtime"></i></div>
+          <span class="gen-pct" id="gen-pct-realtime">0%</span>
+          <button class="sub gen-cancel" id="gen-cancel-realtime">中止</button>
+        </div>
         <div class="dl-row">
           <button class="act" id="gen-realtime">作って再生</button>
           <button class="sub" id="dl-realtime" disabled>ダウンロード</button>
@@ -144,6 +149,11 @@
         <h3 class="dl-title">イベント動画 <span class="dl-note" id="dl-event-note"></span></h3>
         <p class="dl-note">場面ごとに2秒止まって、数値とコメントを表示します。</p>
         <video class="video-preview hidden" id="preview-event" controls playsinline preload="metadata"></video>
+        <div class="gen-progress hidden" id="gen-progress-event">
+          <div class="bar" role="progressbar" aria-label="イベント動画生成の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="gen-track-event"><i id="gen-bar-event"></i></div>
+          <span class="gen-pct" id="gen-pct-event">0%</span>
+          <button class="sub gen-cancel" id="gen-cancel-event">中止</button>
+        </div>
         <div class="dl-row">
           <button class="act" id="gen-event">作って再生</button>
           <button class="sub" id="dl-event" disabled>ダウンロード</button>
@@ -153,20 +163,16 @@
         <h3 class="dl-title">骨格だけ動画 <span class="dl-note" id="dl-skeleton-note"></span></h3>
         <p class="dl-note">暗い背景に骨格だけを表示します（左は緑、右はオレンジ）。</p>
         <video class="video-preview hidden" id="preview-skeleton" controls playsinline preload="metadata"></video>
+        <div class="gen-progress hidden" id="gen-progress-skeleton">
+          <div class="bar" role="progressbar" aria-label="骨格だけ動画生成の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="gen-track-skeleton"><i id="gen-bar-skeleton"></i></div>
+          <span class="gen-pct" id="gen-pct-skeleton">0%</span>
+          <button class="sub gen-cancel" id="gen-cancel-skeleton">中止</button>
+        </div>
         <div class="dl-row">
           <button class="act" id="gen-skeleton">作って再生</button>
           <button class="sub" id="dl-skeleton" disabled>ダウンロード</button>
         </div>
       </div>
-    </div>
-    <div id="dl-progress" class="hidden">
-      <div class="progress-head">
-        <span class="progress-stage" id="dl-stage">生成中…</span>
-        <span class="progress-pct" id="dl-pct"></span>
-      </div>
-      <div class="bar" role="progressbar" aria-label="動画生成の進捗" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="dl-track"><i id="dl-bar"></i></div>
-      <div id="dl-progress-text"></div>
-      <div style="margin-top:10px"><button class="sub" id="dl-cancel">中止する</button></div>
     </div>
     <div id="dl-status" aria-live="polite"></div>
   </section>
@@ -192,6 +198,6 @@
   </section>
 </main>
 <video id="src" muted playsinline></video>
-<script type="module" src="js/app.js?v=0.2.4"></script>
+<script type="module" src="js/app.js?v=0.2.5"></script>
 </body>
 </html>
