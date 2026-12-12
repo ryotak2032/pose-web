@@ -1,18 +1,20 @@
 /* =====================================================================
  * app.js — UI配線と解析パイプライン
  *
- * 流れ: 動画読み込み → 骨格推定（pose.js） → 計測行（metrics.js）
- *       → 動作区間・方向確定 → 分析（analysis.js） → 描画（render.js）
+ * 流れ: 動画読み込み → 自動判定（ボール・蹴る足・角度・fps・方向）
+ *       → 解析前の確認画面で人間が修正 → 骨格推定（pose.js）
+ *       → 計測行（metrics.js） → 動作区間・方向確定
+ *       → 分析（analysis.js） → 描画（render.js）
  *
  * 動画ドロップは種目共通: スプリント／キックを切り替えても
  * ドロップゾーンは切り替わらず、選択した動画も残る。
- * キックだけの設定（撮影角度・身長・蹴る足）とボール位置の確認は、
- * ドロップゾーンとは別に追加で表示する。
+ * 設定項目は解析前の確認画面に集約し、自動判定の結果を
+ * その場で直せるようにする。種目のデフォルトはキック。
  * ===================================================================== */
 import { APP, KICK, parseModeParam, analysisProgressPct } from './config.js';
-import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, isBlackFrame, waitPresentedFrame, scanGrayFrames, detectBallByServer } from './pose.js';
+import { loadLandmarker, loadVideoFile, processVideo, captureFrame, yieldPaint, qualityCheck, assessQuality, isBlackFrame, waitPresentedFrame, scanGrayFrames, detectBallByServer } from './pose.js';
 import { buildRows, directionFromHipFull, directionFromSegments, fullLandmarks } from './metrics.js';
-import { movingSegments, analyzeSprint, classifyCameraAngle, analyzeKick, appendHistory, previousSameSide } from './analysis.js';
+import { movingSegments, analyzeSprint, classifyCameraAngle, estimateKickingFoot, analyzeKick, appendHistory, previousSameSide } from './analysis.js';
 import { detectBall, detectBallByMotion, isPlausibleBall, BALL_CONF_OK } from './ball.js';
 import { renderSummary, renderNotes, renderEvents, rowsToCsv } from './render.js';
 import { detectFpsFromFile, snapFps, effectiveSampleFps } from './fps.js';
@@ -46,6 +48,9 @@ let running = false;
 let fpsManual = false;      // 撮影fpsを手で選んだら自動判定で上書きしない
 let angleManual = false;    // 撮影角度を手で選んだら自動判定で上書きしない
 let playbackFps = null;     // 動画ファイルの再生fps（コンテナから判定）
+let checkPreparedKey = null; // 自動判定済みの「ファイル+種目」（確認画面の再表示用）
+let checkQualityKey = null;  // 撮影条件の警告を確認画面で表示済みのキー
+let autoDetecting = false;   // 自動判定中（確認ボタンは終わるまで無効）
 const generatedVideos = {}; // kind -> { blob, url, filename }
 
 function setStatus(msg, isErr = false) {
@@ -87,7 +92,7 @@ function setProgress(done, total, detected) {
 function hideProgress() { $('progress-wrap').style.display = 'none'; }
 /* 解析中は種目・fps等の選択と再実行を止める（中止ボタンだけ有効） */
 function setControlsEnabled(on) {
-  document.querySelectorAll('input[name="mode"], input[name="fps"], input[name="angle"], input[name="side"]')
+  document.querySelectorAll('input[name="mode"], input[name="fps"], input[name="angle"], input[name="side"], input[name="direction"]')
     .forEach((r) => { r.disabled = !on; });
   $('height-input').disabled = !on;
   $('ball-confirm').disabled = !on;
@@ -95,13 +100,12 @@ function setControlsEnabled(on) {
 }
 
 function refreshRunUi() {
-  // 解析中もボタンは消さず、無効化して「解析中…」と出す
-  // （消えると固まったように見えるため）
-  $('run-btn').classList.toggle('hidden', !selectedFile);
+  // 確認画面が出ている間は、そちらの「この内容で解析する」が入口。
+  // 確認画面を閉じた後はこのボタンで開き直せる。
+  const checkVisible = !$('ball-panel').classList.contains('hidden');
+  $('run-btn').classList.toggle('hidden', !selectedFile || checkVisible);
   $('run-btn').disabled = running;
-  $('run-btn').textContent = running
-    ? '解析中…'
-    : (mode === 'kick' ? 'キックを解析する' : 'スプリントを解析する');
+  $('run-btn').textContent = running ? '解析中…' : '解析前の確認へ';
   $('run-note').textContent = selectedFile
     ? `選択中の動画：${selectedFile.name}（種目を切り替えても残ります）`
     : '';
@@ -110,9 +114,9 @@ function refreshRunUi() {
 function setMode(m, updateUrl = true) {
   mode = m;
   document.querySelectorAll('input[name="mode"]').forEach((r) => { r.checked = r.value === m; });
-  // ドロップゾーンは共通のまま。キック設定だけを追加表示する。
+  // ドロップゾーンは共通のまま。キック補助表示と確認画面の項目を切り替える。
   $('kick-settings').classList.toggle('hidden', m !== 'kick');
-  if (m !== 'kick') $('ball-panel').classList.add('hidden');
+  syncCheckItems();
   document.title = m === 'kick'
     ? 'Sprint & Kick Form Analyzer｜キックのフォーム分析'
     : 'Sprint & Kick Form Analyzer｜スプリントのフォーム分析';
@@ -122,8 +126,21 @@ function setMode(m, updateUrl = true) {
     window.history.replaceState(null, '', url);
   }
   refreshRunUi();
-  // キックに切り替えて動画が選択済みなら、ボール位置の確認を出す
-  if (m === 'kick' && selectedFile && videoLoaded && !running) prepareBallPanel();
+  // 種目を切り替えて動画が選択済みなら、その種目で自動判定し直して確認画面を出す
+  if (selectedFile && videoLoaded && !running) prepareCheck();
+}
+
+/* 確認画面の項目を種目に合わせる（キック: ボール・蹴る足・角度・身長、
+ * スプリント: 進行方向。撮影fpsは共通） */
+function syncCheckItems() {
+  const kick = mode === 'kick';
+  for (const id of ['check-ball-item', 'check-side-item', 'check-angle-item', 'check-height-item']) {
+    $(id).classList.toggle('hidden', !kick);
+  }
+  $('check-direction-item').classList.toggle('hidden', kick);
+  $('ball-skip').classList.toggle('hidden', !kick);
+  $('ball-overlay').style.cursor = kick ? 'crosshair' : 'default';
+  $('ball-marker').classList.toggle('hidden', !kick || !ballPos);
 }
 document.querySelectorAll('input[name="mode"]').forEach((r) => {
   r.addEventListener('change', () => { if (r.checked) setMode(r.value); });
@@ -139,6 +156,10 @@ document.querySelectorAll('input[name="angle"]').forEach((r) => {
 function selectedSideOverride() {
   const checked = document.querySelector('input[name="side"]:checked');
   return checked && checked.value ? checked.value : null;
+}
+function selectedDirectionOverride() {
+  const checked = document.querySelector('input[name="direction"]:checked');
+  return checked && checked.value ? parseInt(checked.value, 10) : null;
 }
 try {
   const savedHeight = localStorage.getItem(HEIGHT_KEY);
@@ -180,8 +201,7 @@ $('again-btn').addEventListener('click', () => {
 });
 $('run-btn').addEventListener('click', () => {
   if (!selectedFile || running) return;
-  if (mode === 'kick') prepareBallPanel();
-  else runAnalysis();
+  prepareCheck();
 });
 
 async function onFile(file) {
@@ -194,7 +214,16 @@ async function onFile(file) {
   fpsManual = false; // 新しい動画では自動判定し直す
   angleManual = false;
   playbackFps = null;
-  $('fps-note').textContent = '';
+  checkPreparedKey = null;
+  checkQualityKey = null;
+  // 確認画面の選択を初期状態に戻す（自動判定で上書きされる）
+  document.querySelectorAll('input[name="side"]').forEach((r) => { r.checked = r.value === ''; });
+  document.querySelectorAll('input[name="direction"]').forEach((r) => { r.checked = r.value === ''; });
+  document.querySelectorAll('input[name="angle"]').forEach((r) => { r.checked = r.value === 'side'; });
+  angle = 'side';
+  for (const id of ['fps-note', 'angle-note', 'side-note', 'direction-note']) $(id).textContent = '';
+  $('check-quality').classList.add('hidden');
+  $('ball-panel').classList.add('hidden');
   const sel = $('selected-file');
   $('selected-file-name').textContent = `選択中：${file.name}`;
   sel.classList.remove('hidden');
@@ -208,8 +237,8 @@ async function onFile(file) {
     return;
   }
   await autoDetectFps(file);
-  if (mode === 'kick') prepareBallPanel();
-  else runAnalysis();
+  // 読み込んだら自動判定して、解析前の確認画面を出す（両種目共通）
+  prepareCheck();
 }
 
 /* 撮影fpsの自動判定: まずコンテナ（MP4/MOV）から正確に読み、
@@ -328,68 +357,251 @@ async function grabBallDetectImage() {
   return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-let ballPanelPreparingFor = null;
-async function prepareBallPanel() {
-  if (!videoLoaded || running) return;
-  if (ballPanelPreparingFor === selectedFile) return; // 二重実行防止
-  ballPanelPreparingFor = selectedFile;
+let checkPreparingFor = null;
+function checkKey() {
+  return selectedFile ? `${fileKeyOf(selectedFile)}:${mode}` : null;
+}
+
+/* 解析前の確認画面。動画を読み込んだら自動判定（ボール位置・蹴る足・
+ * 撮影角度・撮影fps・進行方向）を一通り行い、結果を1画面に並べて
+ * 人間が間違いを直してから「この内容で解析する」で本解析に入る
+ * （2026-12-12 ユーザー決定）。 */
+async function prepareCheck() {
+  if (!videoLoaded || running || !selectedFile) return;
+  const key = checkKey();
+  syncCheckItems();
   $('ball-panel').classList.remove('hidden');
-  $('ball-skip').className = 'sub';
-  $('ball-confirm').className = 'act';
-  $('ball-confirm').disabled = false;
-  $('ball-status').textContent = '画面のボールをタップしてください。';
+  refreshRunUi();
+  if (checkPreparedKey === key) {
+    // 自動判定済みなら結果をそのまま再表示する
+    updateBallMarker();
+    $('ball-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  if (checkPreparingFor === key) return; // 二重実行防止
+  checkPreparingFor = key;
+  autoDetecting = true;
+  $('ball-confirm').disabled = true;
+  $('ball-confirm').textContent = '自動判定中…';
+  $('ball-skip').disabled = true;
+  $('check-status').textContent = '自動判定しています…';
+  if (mode === 'kick') $('ball-status').textContent = '自動判定しています…';
+  $('side-note').textContent = '自動判定しています…';
+  $('angle-note').textContent = '自動判定しています…';
+  $('direction-note').textContent = '自動判定しています…';
   syncBallVideo();
   updateBallMarker();
   const frac = parseInt($('ball-frame').value, 10) / 100;
-  await showBallFrame(frac, true);
+  await showBallFrame(frac, mode === 'kick');
   $('ball-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
-  // 逆算検出: 静止していたボールが動き出す変化から位置と時刻を特定する。
-  // 背景のボール置き場のような静止物を拾わないため、静止画検出より優先する
-  // （タップ指定だけは常に優先）。
-  if (!ballPos || ballPos.source !== 'tap') {
-    const token = ballFrameToken;
-    const fileAtStart = selectedFile;
-    try {
-      $('ball-status').textContent = 'ボールの動きから位置を探しています…';
-      const sizeChecked = document.querySelector('input[name="ball-size"]:checked');
-      const ballDiameterCm = sizeChecked ? (parseFloat(sizeChecked.value) || 22) : 22;
-      // ローカル版はサーバー側の正確なフレームで検出する（Web版は null）
-      let motion = await detectBallByServer(ballDiameterCm);
-      if (token !== ballFrameToken || fileAtStart !== selectedFile) { ballPanelPreparingFor = null; return; }
+  const fileAtStart = selectedFile;
+  const modeAtStart = mode;
+  const stillCurrent = () => fileAtStart === selectedFile && modeAtStart === mode;
+  try {
+    if (mode === 'kick') await autoDetectBall(stillCurrent);
+    if (!stillCurrent()) return;
+    await autoDetectPose(stillCurrent);
+    if (!stillCurrent()) return;
+    checkPreparedKey = key;
+    $('check-status').textContent =
+      '自動判定が終わりました。間違いがあれば直して、「この内容で解析する」を押してください。';
+  } catch (e) {
+    if (!stillCurrent()) return;
+    $('check-status').textContent =
+      '自動判定の一部ができませんでした。項目を確認して、「この内容で解析する」を押してください。';
+  } finally {
+    if (checkPreparingFor === key) checkPreparingFor = null;
+    autoDetecting = false;
+    $('ball-confirm').disabled = false;
+    $('ball-confirm').textContent = 'この内容で解析する';
+    $('ball-skip').disabled = false;
+  }
+}
+
+/* ボール位置の自動判定（キックのみ）。
+ * 逆算検出: 静止していたボールが動き出す変化から位置と時刻を特定する。
+ * 背景のボール置き場のような静止物を拾わないため、静止画検出より優先する
+ * （タップ指定だけは常に優先）。ボールは5号球（直径22cm）固定。 */
+async function autoDetectBall(stillCurrent) {
+  if (ballPos && ballPos.source === 'tap') return;
+  const token = ballFrameToken;
+  try {
+    $('ball-status').textContent = 'ボールの動きから位置を探しています…';
+    // ローカル版はサーバー側の正確なフレームで検出する（Web版は null）
+    let motion = await detectBallByServer(KICK.speed.ballDiameterCm);
+    if (!stillCurrent() || token !== ballFrameToken) return;
+    if (ballPos && ballPos.source === 'tap') return;
+    if (!motion) {
+      const gray = await scanGrayFrames(ballVideo);
+      if (!stillCurrent() || token !== ballFrameToken) return;
       if (ballPos && ballPos.source === 'tap') return;
-      if (!motion) {
-        const gray = await scanGrayFrames(ballVideo);
-        if (token !== ballFrameToken || fileAtStart !== selectedFile) { ballPanelPreparingFor = null; return; }
-        if (ballPos && ballPos.source === 'tap') return;
-        const statics = ballPos ? [{ x: ballPos.x, y: ballPos.y }] : [];
-        motion = detectBallByMotion(gray, { staticCandidates: statics, ballDiameterCm });
+      const statics = ballPos ? [{ x: ballPos.x, y: ballPos.y }] : [];
+      motion = detectBallByMotion(gray, {
+        staticCandidates: statics, ballDiameterCm: KICK.speed.ballDiameterCm,
+      });
+    }
+    if (motion && !isPlausibleBall(motion)) motion = null;
+    if (motion) {
+      ballPos = { x: motion.x, y: motion.y, r: motion.r, source: motion.source || 'motion' };
+      ballMotionTime = motion.tMotion;
+      ballDirectMs = motion.ballSpeedMs;
+      ballDepthSuspected = !!motion.depthSuspected;
+      $('ball-status').textContent =
+        '自動で見つけました（丸の位置）。違う場合は画面のボールをタップしてください。';
+      updateBallMarker();
+      // 動き出す直前のフレームを表示して確認しやすくする
+      const dur = ballVideo.duration || video.duration;
+      if (dur > 0) {
+        const fracM = Math.max(0, Math.min(1, (motion.tMotion - 0.15) / dur));
+        $('ball-frame').value = String(Math.round(fracM * 100));
+        await showBallFrame(fracM, false);
       }
-      if (motion && !isPlausibleBall(motion)) motion = null;
-      if (motion) {
-        ballPos = { x: motion.x, y: motion.y, r: motion.r, source: motion.source || 'motion' };
-        ballMotionTime = motion.tMotion;
-        ballDirectMs = motion.ballSpeedMs;
-        ballDepthSuspected = !!motion.depthSuspected;
-        $('ball-status').textContent = 'ボールの動きから位置を見つけました。丸の位置が合っていれば「この位置で解析する」を押してください。違う場合はボールをタップしてください。';
-        updateBallMarker();
-        // 動き出す直前のフレームを表示して確認しやすくする
-        const dur = ballVideo.duration || video.duration;
-        if (dur > 0) {
-          const fracM = Math.max(0, Math.min(1, (motion.tMotion - 0.15) / dur));
-          $('ball-frame').value = String(Math.round(fracM * 100));
-          await showBallFrame(fracM, false);
-        }
-      } else if (!ballPos) {
-        $('ball-status').textContent = 'ボールを自動で特定できませんでした。画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
-      }
-    } catch (e) {
-      // 逆算検出に失敗しても静止画検出・タップで続行できる
-      if (!ballPos) {
-        $('ball-status').textContent = '画面のボールをタップしてください。';
-      }
+    } else if (!ballPos) {
+      $('ball-status').textContent =
+        '自動で特定できませんでした。画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
+    }
+  } catch (e) {
+    // 逆算検出に失敗しても静止画検出・タップで続行できる
+    if (!ballPos) {
+      $('ball-status').textContent = '画面のボールをタップしてください。';
     }
   }
-  ballPanelPreparingFor = null;
+}
+
+/* 人物の自動判定: 粗いサンプリング（10fps）で骨格を推定し、
+ * 蹴る足・撮影角度（キック）／進行方向（スプリント）と
+ * 撮影条件の警告を確認画面に出す。本解析は確認後に改めて行う。 */
+async function autoDetectPose(stillCurrent) {
+  const CHECK_FPS = 10;
+  try {
+    const landmarker = await loadLandmarker((msg) => {
+      $('check-status').textContent = '自動判定しています…（' + msg + '）';
+    }, mode === 'kick' ? 3 : 1);
+    if (!stillCurrent()) return;
+    const { frames, width, height, detected } = await processVideo(video, landmarker, {
+      stepSec: 1 / CHECK_FPS,
+      sequential: mode !== 'kick',
+      preferPoint: mode === 'kick' && ballPos ? { x: ballPos.x, y: ballPos.y } : null,
+      onProgress: (done, total) => {
+        $('check-status').textContent =
+          `自動判定しています…（人物の動きを確認中 ${done} / ${total}）`;
+      },
+      isCancelled: () => !stillCurrent(),
+    });
+    if (!stillCurrent()) return;
+    // 撮影条件の警告（本解析前の品質確認を確認画面に前倒しする）
+    const heights = [];
+    for (const fr of frames) {
+      if (!fr.lm) continue;
+      const ys = Object.values(fr.lm).map((pt) => pt.y);
+      heights.push((Math.max(...ys) - Math.min(...ys)) * fr.crop.box / height);
+    }
+    heights.sort((a, b) => a - b);
+    const heightRatio = heights.length ? heights[Math.floor(heights.length * 0.75)] : null;
+    const warnings = assessQuality({
+      detectRate: frames.length ? detected / frames.length : 1, heightRatio,
+    });
+    checkQualityKey = checkKey();
+    const qEl = $('check-quality');
+    if (warnings.length) {
+      qEl.innerHTML = warnings.map((w) => `<p>${w}</p>`).join('')
+        + '<p>このまま解析することもできますが、撮り直すと数値の精度が上がります。</p>';
+      qEl.classList.remove('hidden');
+    } else {
+      qEl.classList.add('hidden');
+    }
+    if (!detected) throw new Error('no person');
+    const dir0 = directionFromHipFull(frames);
+    const rows = buildRows(frames, dir0);
+    // ボール自動検出の照合: 静止ボールは地面にあるはずなので、
+    // 検出位置が両足首より大きく上（人物の胴体など）なら誤検出として
+    // 捨て、タップ指定に回す（誤ったマーカーを「見つけました」と出さない）
+    if (mode === 'kick' && ballPos && ballPos.source !== 'tap') {
+      const ankleYs = [];
+      for (const r of rows) {
+        for (const side of ['left', 'right']) {
+          const y = r[side + '_ankle_full_y'];
+          if (typeof y === 'number' && isFinite(y)) ankleYs.push(y);
+        }
+      }
+      const legVals = rows.map((r) => r.leg_full_px).filter((v) => isFinite(v) && v > 0);
+      if (ankleYs.length >= 8 && legVals.length) {
+        ankleYs.sort((a, b) => a - b);
+        legVals.sort((a, b) => a - b);
+        const groundY = ankleYs[Math.floor(ankleYs.length * 0.75)];
+        const legPx = legVals[Math.floor(legVals.length / 2)];
+        if (ballPos.y * height < groundY - legPx * 0.35) {
+          ballPos = null;
+          ballMotionTime = null;
+          ballDirectMs = null;
+          ballDepthSuspected = false;
+          updateBallMarker();
+          $('ball-status').textContent =
+            '自動で特定できませんでした。画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
+        }
+      }
+    }
+    const segments = movingSegments(rows, CHECK_FPS);
+    const direction = directionFromSegments(rows, segments);
+    if (mode === 'sprint') {
+      document.querySelectorAll('input[name="direction"]').forEach((r) => {
+        r.checked = r.value === String(direction);
+      });
+      $('direction-note').textContent =
+        `自動判定：${direction > 0 ? '右向き' : '左向き'}。違う場合は選び直してください`;
+      return;
+    }
+    // 撮影角度
+    if (!angleManual) {
+      const auto = classifyCameraAngle(rows);
+      if (auto) {
+        angle = auto.angle;
+        document.querySelectorAll('input[name="angle"]').forEach((r) => {
+          r.checked = r.value === angle;
+        });
+        const label = { side: '真横', diag: '斜め後ろ', rear: '真後ろ' }[angle];
+        $('angle-note').textContent = `自動判定：${label}。違う場合は選び直してください`;
+      } else {
+        $('angle-note').textContent = '自動判定できませんでした。手で選んでください';
+      }
+    } else {
+      $('angle-note').textContent = '手で選択中です';
+    }
+    // 蹴る足（手で選んでいなければ自動判定の結果を選択しておく）
+    if (!selectedSideOverride()) {
+      const est = estimateKickingFoot(rows, {
+        fpsSample: CHECK_FPS, ball: ballPos, ballMotionTime,
+        videoW: width, videoH: height,
+      });
+      if (est) {
+        document.querySelectorAll('input[name="side"]').forEach((r) => {
+          r.checked = r.value === est.side;
+        });
+        $('side-note').textContent =
+          `自動判定：${est.side === 'right' ? '右足' : '左足'}。違う場合は選び直してください`;
+      } else {
+        $('side-note').textContent =
+          '自動判定できませんでした。「自動で判定」のまま解析時に決めるか、手で選んでください';
+      }
+    } else {
+      $('side-note').textContent = '手で選択中です';
+    }
+  } catch (e) {
+    if (!stillCurrent()) return;
+    // 人物判定に失敗しても、確認画面の手動選択で解析は続けられる
+    if (mode === 'kick') {
+      if ($('angle-note').textContent.includes('自動判定しています')) {
+        $('angle-note').textContent = '自動判定できませんでした。手で選んでください';
+      }
+      if ($('side-note').textContent.includes('自動判定しています')) {
+        $('side-note').textContent =
+          '自動判定できませんでした。「自動で判定」のまま解析時に決めるか、手で選んでください';
+      }
+    } else if ($('direction-note').textContent.includes('自動判定しています')) {
+      $('direction-note').textContent =
+        '自動判定できませんでした。「自動で判定」のまま解析時に決めるか、手で選んでください';
+    }
+  }
 }
 
 let ballFrameToken = 0;
@@ -416,47 +628,57 @@ async function showBallFrame(frac, autoDetect) {
   const found = img ? detectBall(img) : null;
   if (found && found.confidence >= BALL_CONF_OK) {
     ballPos = { ...found, source: 'auto' };
-    $('ball-status').textContent = 'ボールを自動で見つけました。位置が合っていれば「この位置で解析する」を押してください。違う場合はボールをタップしてください。';
+    $('ball-status').textContent = '自動で見つけました（丸の位置）。違う場合は画面のボールをタップしてください。';
   } else if (found) {
     ballPos = { ...found, source: 'auto-low' };
-    $('ball-status').textContent = 'ボールの候補が曖昧です。丸の位置が合っていればそのまま解析へ、違う場合はボールをタップしてください。';
+    $('ball-status').textContent = '候補が曖昧です（丸の位置）。違う場合は画面のボールをタップしてください。';
   } else {
     if (!ballPos) {
-      $('ball-status').textContent = '画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
+      $('ball-status').textContent = '自動で特定できませんでした。画面のボールをタップしてください。見つけにくい場合は表示フレームのスライダーを動かしてください。';
     }
   }
   updateBallMarker();
 }
 
 $('ball-overlay').addEventListener('click', (e) => {
+  if (mode !== 'kick') return; // スプリントではタップ指定なし
   const rect = $('ball-overlay').getBoundingClientRect();
   if (!rect.width || !rect.height) return;
   const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
   const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
   ballPos = { x, y, r: ballPos ? ballPos.r : 0.03, source: 'tap' };
-  $('ball-status').textContent = 'ボール位置を指定しました。「この位置で解析する」を押してください。';
+  $('ball-status').textContent = 'タップで指定しました。';
   updateBallMarker();
 });
 $('ball-frame').addEventListener('input', () => {
   showBallFrame(parseInt($('ball-frame').value, 10) / 100, false);
 });
-$('ball-confirm').addEventListener('click', () => {
-  if (!ballPos) {
-    $('ball-status').textContent = 'まずボールをタップするか、「ボール位置なしで解析する」を選んでください。';
-    return;
-  }
+/* 確認画面で確定した内容を本解析の入力にする。
+ * 確認済みの撮影角度・撮影fpsは、本解析側の自動判定で上書きしない。 */
+function confirmCheck() {
+  angleManual = true;
+  fpsManual = true;
   pauseBallVideo();
   $('ball-panel').classList.add('hidden');
+  refreshRunUi();
   runAnalysis();
+}
+$('ball-confirm').addEventListener('click', () => {
+  if (autoDetecting) return;
+  if (mode === 'kick' && !ballPos) {
+    $('ball-status').textContent =
+      'まず画面のボールをタップするか、「ボール位置なしで解析する」を選んでください。';
+    return;
+  }
+  confirmCheck();
 });
 $('ball-skip').addEventListener('click', () => {
+  if (autoDetecting) return;
   ballPos = null;
   ballMotionTime = null;
   ballDirectMs = null;
   ballDepthSuspected = false;
-  pauseBallVideo();
-  $('ball-panel').classList.add('hidden');
-  runAnalysis();
+  confirmCheck();
 });
 
 /* ---------- 履歴（キックの前回比） ---------- */
@@ -546,6 +768,8 @@ $('clear-file').addEventListener('click', (e) => {
   ballDirectMs = null;
   ballDepthSuspected = false;
   videoLoaded = false;
+  checkPreparedKey = null;
+  checkQualityKey = null;
   lastExport = null;
   clearGeneratedVideos();
   if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
@@ -799,10 +1023,13 @@ async function runAnalysis() {
     const landmarker = await loadLandmarker((s) => {
       showProgressStage('準備中…', null, s + '（初回は少し時間がかかります）');
     }, mode === 'kick' ? 3 : 1);
-    // 品質確認: 最初の数秒で検出率と人物の大きさを見て、悪ければ先に知らせる
+    // 品質確認: 確認画面で警告を表示済みなら聞き直さない。
+    // 未表示の場合だけ、最初の数秒で検出率と人物の大きさを見て先に知らせる
     showProgressStage('準備中…', null, '撮影条件を確認しています…');
     await yieldPaint();
-    const quality = await qualityCheck(video, landmarker);
+    const quality = (checkQualityKey && checkQualityKey === checkKey())
+      ? { warnings: [] }
+      : await qualityCheck(video, landmarker);
     if (quality.warnings.length && !cancelled) {
       hideProgress();
       const proceed = await askQualityProceed(quality.warnings);
@@ -844,15 +1071,19 @@ async function runAnalysis() {
     // 動画で速度・ピッチが2〜4倍になる（2026-12-12 実映像で発覚）
     const fpsReal = effectiveSampleFps(sampleFps, captureFps, playbackFps);
 
-    // 方向確定: 仮方向で計測 → 動作区間 → 本方向。変わったら計測し直す
-    let direction = directionFromHipFull(frames);
+    // 方向確定: 確認画面で選ばれていればそれを優先する。
+    // なければ仮方向で計測 → 動作区間 → 本方向。変わったら計測し直す
+    const dirOverride = selectedDirectionOverride();
+    let direction = dirOverride || directionFromHipFull(frames);
     let rows = buildRows(frames, direction);
     let segments = movingSegments(rows, sampleFps);
-    const dir2 = directionFromSegments(rows, segments);
-    if (dir2 !== direction) {
-      direction = dir2;
-      rows = buildRows(frames, direction);
-      segments = movingSegments(rows, sampleFps);
+    if (!dirOverride) {
+      const dir2 = directionFromSegments(rows, segments);
+      if (dir2 !== direction) {
+        direction = dir2;
+        rows = buildRows(frames, direction);
+        segments = movingSegments(rows, sampleFps);
+      }
     }
     lastRows = rows;
 
@@ -985,4 +1216,4 @@ async function runAnalysis() {
 refreshDownloadUi();
 refreshHistoryUi();
 setMode(mode, false);
-setStatus('種目を選んで動画を入れてください。解析はこの端末の中だけで行われます。');
+setStatus('動画を入れてください。読み込むと自動判定して、解析前に確認画面を出します。解析はこの端末の中だけで行われます。');

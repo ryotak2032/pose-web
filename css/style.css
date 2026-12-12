@@ -314,3 +314,19 @@ td.cell-note{color:var(--on-surface-variant);font-size:13px}
 .gen-progress .bar{flex:1}
 .gen-pct{font-size:15px;font-weight:500;color:var(--primary);font-variant-numeric:tabular-nums;min-width:44px;text-align:right}
 .gen-cancel{min-height:40px;padding:0 16px;font-size:14px}
+
+/* 解析前の確認リスト（v0.3.0）: 自動判定の結果を一通り並べ、その場で直せる */
+.check-list{margin-top:16px;border:1px solid var(--outline-variant);border-radius:20px;overflow:hidden}
+.check-item{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:14px 18px;background:var(--surface)}
+.check-item+.check-item{border-top:1px solid var(--outline-variant)}
+.check-item.hidden{display:none}
+.check-label{font-size:14px;font-weight:700;color:var(--on-surface);min-width:76px}
+.check-value{font-size:14px;color:var(--on-surface-variant)}
+.check-item input[type=number]{
+  font:inherit;font-size:15px;min-height:48px;width:110px;padding:0 14px;
+  border:1px solid var(--outline);border-radius:var(--radius-field);
+  background:var(--surface);color:var(--on-surface);
+}
+.check-quality{margin-top:12px;background:#FEF7E0;border:1px solid #F9AB78;border-radius:16px;padding:12px 16px}
+.check-quality.hidden{display:none}
+.check-quality p{margin:4px 0;color:#7A1A14;font-size:14px;font-weight:500}

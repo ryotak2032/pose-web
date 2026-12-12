@@ -260,9 +260,7 @@ export async function processVideo(video, landmarker, opts) {
     && opts.sequential !== false && !isIOS;
   if (canSequential) {
     try {
-      dbg('seek0');
       await seekTo(video, 0);
-      dbg('play');
       video.muted = true;
       video.playbackRate = 1;
       await new Promise((resolve, reject) => {
@@ -320,7 +318,6 @@ export async function processVideo(video, landmarker, opts) {
         video.play().catch(finish);
       });
     } catch (e) {
-      dbg('seq error ' + (e && e.message));
       if (e && e.message === 'CANCELLED') throw e;
       // フォールバック: 残りをシーク方式で処理する
       try { video.pause(); } catch (e2) { /* ignore */ }

@@ -1087,6 +1087,77 @@ export function classifyCameraAngle(rows) {
   return null; // 境界付近は判定できない
 }
 
+/* 解析前チェック用の蹴る足の事前推定。粗いサンプリングの計測行から、
+ * 「ボールに近く、かつ速く動いている足」を蹴り足とする
+ * （findKickTrials の判定と同じ考え方。軸足はボールの横に置かれるため
+ * 距離だけでは軸足を選んでしまう）。
+ * ballMotionTime（ボール動き出し時刻）があればその近傍だけを見る。
+ * 判定できなければ null（確認画面では「自動で判定」のままにする）。
+ * 戻り値: { side: 'left'|'right', scoreL, scoreR } | null */
+export function estimateKickingFoot(rows, opts = {}) {
+  const { fpsSample = 10, ball = null, ballMotionTime = null, videoW = 0, videoH = 0 } = opts;
+  if (!rows || rows.length < 4) return null;
+  // 粗いサンプリング向けに、つま先の変位から直接速さ（脚長/秒）を測る。
+  // 本解析用の footSpeed は平滑化が強く、10fpsではピークが潰れるため使わない。
+  const legPx = median(col(rows, 'leg_full_px')) || 400;
+  const toeSpeed = (side) => {
+    const fx = interp(col(rows, side + '_toe_full_x'));
+    const fy = interp(col(rows, side + '_toe_full_y'));
+    const sp = new Array(rows.length).fill(NaN);
+    for (let i = 1; i < rows.length; i++) {
+      if (!isFinite(fx[i]) || !isFinite(fx[i - 1])) continue;
+      const t0 = typeof rows[i - 1].time_actual_s === 'number' ? rows[i - 1].time_actual_s : (i - 1) / fpsSample;
+      const t1 = typeof rows[i].time_actual_s === 'number' ? rows[i].time_actual_s : i / fpsSample;
+      const dt = Math.max(0.5 / fpsSample, Math.min(2 / fpsSample, t1 - t0));
+      sp[i] = Math.hypot(fx[i] - fx[i - 1], fy[i] - fy[i - 1]) / dt / legPx;
+    }
+    return sp;
+  };
+  const speeds = { left: toeSpeed('left'), right: toeSpeed('right') };
+  // 見る範囲: ボール動き出しの前後0.4秒。なければ全体
+  let lo = 0, hi = rows.length - 1;
+  if (typeof ballMotionTime === 'number' && isFinite(ballMotionTime)) {
+    let ci = -1, bd = Infinity;
+    rows.forEach((r, i) => {
+      const t = typeof r.time_actual_s === 'number' ? r.time_actual_s : i / fpsSample;
+      const d = Math.abs(t - ballMotionTime);
+      if (d < bd) { bd = d; ci = i; }
+    });
+    if (ci >= 0 && bd <= 0.5) {
+      const w = Math.max(2, Math.round(fpsSample * 0.4));
+      lo = Math.max(0, ci - w);
+      hi = Math.min(rows.length - 1, ci + w);
+    }
+  }
+  const score = (side) => {
+    let best = 0;
+    const fx = col(rows, side + '_toe_full_x');
+    const fy = col(rows, side + '_toe_full_y');
+    for (let i = lo; i <= hi; i++) {
+      const sp = speeds[side][i];
+      if (!isFinite(sp) || sp <= 0) continue;
+      let sc = sp;
+      if (ball && videoW && videoH && isFinite(fx[i]) && isFinite(fy[i])) {
+        const d = Math.hypot(fx[i] - ball.x * videoW, fy[i] - ball.y * videoH);
+        sc = sp / (1 + d / legPx);
+      }
+      if (sc > best) best = sc;
+    }
+    return best;
+  };
+  const scoreL = score('left');
+  const scoreR = score('right');
+  const hiScore = Math.max(scoreL, scoreR);
+  const loScore = Math.min(scoreL, scoreR);
+  // 速さが小さすぎる・左右差が小さい場合は自信がないので判定しない
+  if (hiScore < 1.0 || hiScore < loScore * 1.3) return null;
+  return {
+    side: scoreL >= scoreR ? 'left' : 'right',
+    scoreL: Math.round(scoreL * 100) / 100,
+    scoreR: Math.round(scoreR * 100) / 100,
+  };
+}
+
 /* 力の伝わり: 大腿→すね→足 の角速度ピークの順序と時刻。
  * 大腿=腿上げ角度の変化、すね=すね角度の変化、足=つま先の速さ。
  * ピーク間隔の標準値は文献にほぼないため、順序と相対タイミングのみ見る。 */

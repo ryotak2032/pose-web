@@ -3,7 +3,7 @@
  */
 import { buildRows, directionFromHipFull, createCropTracker, searchCrops, firstDetectedIndex, correctLegSwap } from '../js/metrics.js';
 import { parseModeParam, analysisProgressPct } from '../js/config.js';
-import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle } from '../js/analysis.js';
+import { movingSegments, analyzeSprint, analyzeKick, holdJudgment, pairSyncLags, syncLagLine, estimateBallSpeed, kickGate, appendHistory, previousSameSide, historyDiff, chainAnalysis, lastStepStart, selectRepresentativeEvents, refineImpact, combineBallSpeed, classifyCameraAngle, estimateKickingFoot } from '../js/analysis.js';
 import { detectBall, detectBallByMotion, isPlausibleBall } from '../js/ball.js';
 import { parseMp4Fps, snapFps, effectiveSampleFps } from '../js/fps.js';
 import { drawSkeleton } from '../js/render.js';
@@ -401,8 +401,8 @@ console.log('[link] mode deep link');
   ok(parseModeParam('?mode=kick') === 'kick', '?mode=kick selects kick');
   ok(parseModeParam('?mode=shoot') === 'kick', 'legacy ?mode=shoot selects kick');
   ok(parseModeParam('?mode=sprint') === 'sprint', '?mode=sprint selects sprint');
-  ok(parseModeParam('') === 'sprint', 'missing mode defaults to sprint');
-  ok(parseModeParam('?mode=unknown') === 'sprint', 'invalid mode defaults to sprint');
+  ok(parseModeParam('') === 'kick', 'missing mode defaults to kick');
+  ok(parseModeParam('?mode=unknown') === 'kick', 'invalid mode defaults to kick');
   ok(parseModeParam('?foo=1&mode=kick') === 'kick', 'mode found among other params');
 }
 
@@ -1004,6 +1004,29 @@ console.log('[camera angle auto]');
   ok(classifyCameraAngle(rows(0.8)).angle === 'rear', 'wide shoulders -> rear');
   ok(classifyCameraAngle(rows(0.36)) === null, 'boundary -> null');
   ok(classifyCameraAngle(rows(null)) === null, 'no data -> null');
+}
+
+console.log('[kicking foot pre-estimate]');
+{
+  // 右つま先がボール（500,850）へ速く近づき、左つま先はボールの横で静止
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    time_actual_s: i / 10,
+    leg_full_px: 100,
+    right_toe_full_x: 200 + i * 16, right_toe_full_y: 850,
+    left_toe_full_x: 470, left_toe_full_y: 850,
+  }));
+  const est = estimateKickingFoot(rows, {
+    fpsSample: 10, ball: { x: 0.5, y: 0.85 }, ballMotionTime: 1.9,
+    videoW: 1000, videoH: 1000,
+  });
+  ok(est && est.side === 'right', 'fast foot approaching ball -> right', JSON.stringify(est));
+  const still = Array.from({ length: 20 }, (_, i) => ({
+    time_actual_s: i / 10, leg_full_px: 400,
+    right_toe_full_x: 500, right_toe_full_y: 850,
+    left_toe_full_x: 470, left_toe_full_y: 850,
+  }));
+  ok(estimateKickingFoot(still, { fpsSample: 10 }) === null, 'no movement -> null');
+  ok(estimateKickingFoot([], { fpsSample: 10 }) === null, 'empty rows -> null');
 }
 
 console.log('[ball plausibility]');

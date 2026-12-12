@@ -18,7 +18,7 @@
  * ===================================================================== */
 
 export const APP = {
-  version: '0.2.9',
+  version: '0.3.0',
   // 動画のサンプリング間隔（秒）。1/30 = 30fps相当でフレームを取り込む
   sampleStepSec: 1 / 30,
   // 判定の許容誤差（°）。目安からこの範囲内なら「目安内」として扱う
@@ -262,6 +262,7 @@ export const KICK = {
     coefLow: 1.25,
     coefHigh: 1.40,
     defaultHeightCm: 170,
+    ballDiameterCm: 22, // 5号球の直径（cm）。選択UIは置かず固定（2026-12-12 ユーザー決定）
     legRatioOfHeight: 0.48, // 股関節〜足首の長さ ≒ 身長×0.48（実寸換算用）
   },
   detect: {
@@ -352,15 +353,18 @@ export const KICK = {
 /* 種目一覧（将来ここに trap / cod を追加する） */
 export const MODES = [SPRINT, KICK];
 
-/* 種目別リンクの解釈: ?mode=<種目id>。不正・未指定は先頭の種目（スプリント）。
+/* 種目別リンクの解釈: ?mode=<種目id>。不正・未指定はキック
+ * （2026-12-12 ユーザー決定でキックがデフォルト。スプリントは
+ * ?mode=sprint かタブ切替で開く）。
  * 種目を追加すれば、そのまま ?mode=<新しいid> でリンクできる。 */
+export const DEFAULT_MODE = 'kick';
 export function parseModeParam(search) {
   try {
     const m = new URLSearchParams(search || '').get('mode');
     if (m === 'shoot') return 'kick'; // 旧リンク互換（シュート→キックに改名）
-    return MODES.some((x) => x.id === m) ? m : MODES[0].id;
+    return MODES.some((x) => x.id === m) ? m : DEFAULT_MODE;
   } catch (e) {
-    return MODES[0].id;
+    return DEFAULT_MODE;
   }
 }
 

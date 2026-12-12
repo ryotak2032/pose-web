@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex">
-<title>Sprint &amp; Kick Form Analyzer｜スプリントとキックのフォーム分析</title>
-<link rel="stylesheet" href="css/style.css?v=0.2.8">
+<title>Sprint &amp; Kick Form Analyzer｜キックのフォーム分析</title>
+<link rel="stylesheet" href="css/style.css?v=0.3.0">
 </head>
 <body>
 
@@ -19,18 +19,8 @@
     <h2>1. 種目と動画を選ぶ</h2>
     <div class="mode-row">
       <div class="chip-group mode-group" role="radiogroup" aria-label="種目">
-        <label class="choice-chip mode-card"><input type="radio" name="mode" value="sprint" checked><span><span class="mode-name">スプリント</span><span class="mode-desc">走り方を分析</span></span></label>
-        <label class="choice-chip mode-card"><input type="radio" name="mode" value="kick"><span><span class="mode-name">キック</span><span class="mode-desc">蹴り方を分析</span></span></label>
-      </div>
-      <div class="fps" id="fps-label">
-        <span class="fps-title" id="fps-title">撮影fps</span>
-        <div class="chip-group" role="radiogroup" aria-labelledby="fps-title">
-          <label class="choice-chip"><input type="radio" name="fps" value="30"><span>30</span></label>
-          <label class="choice-chip"><input type="radio" name="fps" value="60" checked><span>60（通常）</span></label>
-          <label class="choice-chip"><input type="radio" name="fps" value="120"><span>120</span></label>
-          <label class="choice-chip"><input type="radio" name="fps" value="240"><span>240</span></label>
-        </div>
-        <span class="dl-note" id="fps-note" aria-live="polite"></span>
+        <label class="choice-chip mode-card"><input type="radio" name="mode" value="kick" checked><span><span class="mode-name">キック</span><span class="mode-desc">蹴り方を分析</span></span></label>
+        <label class="choice-chip mode-card"><input type="radio" name="mode" value="sprint"><span><span class="mode-name">スプリント</span><span class="mode-desc">走り方を分析</span></span></label>
       </div>
     </div>
     <!-- 動画ドロップは種目共通。タブを切り替えても切り替わらず、選択した動画も残る -->
@@ -44,38 +34,8 @@
       <input type="file" id="file" aria-label="動画ファイル" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" class="hidden">
       <div class="privacy">解析はすべてこの端末のブラウザ内で行われます。動画がサーバーに送信されることはありません。姿勢推定モデルもこのページに含まれているため、読み込みのための通信は発生しません。</div>
     </div>
-    <!-- キックだけの設定（ドロップゾーンとは別に、追加で表示する） -->
+    <!-- キックだけの補助表示（履歴・注意書き。設定項目は解析前の確認画面に集約） -->
     <div id="kick-settings" class="kick-settings hidden">
-      <div class="kick-setting-row">
-        <span class="kick-setting-label" id="angle-label">撮影角度</span>
-        <div class="chip-group" role="radiogroup" aria-labelledby="angle-label">
-          <label class="choice-chip"><input type="radio" name="angle" value="side" checked><span>真横</span></label>
-          <label class="choice-chip"><input type="radio" name="angle" value="diag"><span>斜め後ろ</span></label>
-          <label class="choice-chip"><input type="radio" name="angle" value="rear"><span>真後ろ</span></label>
-        </div>
-        <span class="dl-note" id="angle-note">解析時に自動判定します。手で選ぶとその選択を優先します</span>
-      </div>
-      <div class="kick-setting-row">
-        <label class="kick-setting-label" for="height-input">身長（cm）</label>
-        <input type="number" id="height-input" min="100" max="220" step="1" placeholder="170" aria-label="身長（cm）">
-        <span class="dl-note">速度と距離の換算に使います。未入力は170cm換算</span>
-      </div>
-      <div class="kick-setting-row">
-        <span class="kick-setting-label" id="ball-size-label">ボールの大きさ</span>
-        <div class="chip-group" role="radiogroup" aria-labelledby="ball-size-label">
-          <label class="choice-chip"><input type="radio" name="ball-size" value="20"><span>4号球</span></label>
-          <label class="choice-chip"><input type="radio" name="ball-size" value="22" checked><span>5号球</span></label>
-        </div>
-        <span class="dl-note">速度の換算基準に使います（5号球＝直径約22cm）</span>
-      </div>
-      <div class="kick-setting-row">
-        <span class="kick-setting-label" id="side-label">蹴る足</span>
-        <div class="chip-group" role="radiogroup" aria-labelledby="side-label">
-          <label class="choice-chip"><input type="radio" name="side" value="" checked><span>自動で判定</span></label>
-          <label class="choice-chip"><input type="radio" name="side" value="right"><span>右足</span></label>
-          <label class="choice-chip"><input type="radio" name="side" value="left"><span>左足</span></label>
-        </div>
-      </div>
       <div class="kick-setting-row">
         <span class="kick-setting-label">前回の記録</span>
         <span class="dl-note" id="history-note"></span>
@@ -83,10 +43,11 @@
       </div>
       <p class="privacy">キックは基本のインステップ（静止ボール）に対応しています。助走の最後の一歩からインパクトまでが入るように撮ってください。推定キック速度は真横のときだけ出ます。</p>
     </div>
-    <!-- ボール位置の確認（キックのみ。自動検出→タップで修正） -->
+    <!-- 解析前の確認: 動画を読み込むと自動判定し、結果を一通り見せて
+         人間が間違いを直してから解析する（2026-12-12 ユーザー決定） -->
     <div id="ball-panel" class="ball-panel hidden">
-      <h3 class="dl-title">ボール位置の確認</h3>
-      <p id="ball-status" class="dl-note" aria-live="polite"></p>
+      <h3 class="dl-title">解析前の確認</h3>
+      <p id="check-status" class="dl-note" aria-live="polite"></p>
       <!-- canvasへ描くとiPhone Safari+HEVCで真っ黒になるため、video要素そのものを表示する -->
       <div id="ball-stage" class="ball-stage">
         <video id="ball-video" muted playsinline preload="auto" disablepictureinpicture></video>
@@ -98,8 +59,57 @@
         <label class="kick-setting-label" for="ball-frame">表示フレーム</label>
         <input type="range" id="ball-frame" min="0" max="100" value="25" aria-label="表示フレーム">
       </div>
+      <div class="check-list">
+        <div class="check-item" id="check-ball-item">
+          <span class="check-label">ボール位置</span>
+          <span class="check-value" id="ball-status" aria-live="polite">自動判定しています…</span>
+        </div>
+        <div class="check-item" id="check-side-item">
+          <span class="check-label" id="side-label">蹴る足</span>
+          <div class="chip-group" role="radiogroup" aria-labelledby="side-label">
+            <label class="choice-chip"><input type="radio" name="side" value="" checked><span>自動で判定</span></label>
+            <label class="choice-chip"><input type="radio" name="side" value="right"><span>右足</span></label>
+            <label class="choice-chip"><input type="radio" name="side" value="left"><span>左足</span></label>
+          </div>
+          <span class="dl-note" id="side-note"></span>
+        </div>
+        <div class="check-item" id="check-angle-item">
+          <span class="check-label" id="angle-label">撮影角度</span>
+          <div class="chip-group" role="radiogroup" aria-labelledby="angle-label">
+            <label class="choice-chip"><input type="radio" name="angle" value="side" checked><span>真横</span></label>
+            <label class="choice-chip"><input type="radio" name="angle" value="diag"><span>斜め後ろ</span></label>
+            <label class="choice-chip"><input type="radio" name="angle" value="rear"><span>真後ろ</span></label>
+          </div>
+          <span class="dl-note" id="angle-note"></span>
+        </div>
+        <div class="check-item hidden" id="check-direction-item">
+          <span class="check-label" id="direction-label">進行方向</span>
+          <div class="chip-group" role="radiogroup" aria-labelledby="direction-label">
+            <label class="choice-chip"><input type="radio" name="direction" value="" checked><span>自動で判定</span></label>
+            <label class="choice-chip"><input type="radio" name="direction" value="1"><span>右向き</span></label>
+            <label class="choice-chip"><input type="radio" name="direction" value="-1"><span>左向き</span></label>
+          </div>
+          <span class="dl-note" id="direction-note"></span>
+        </div>
+        <div class="check-item">
+          <span class="check-label" id="fps-title">撮影fps</span>
+          <div class="chip-group" role="radiogroup" aria-labelledby="fps-title">
+            <label class="choice-chip"><input type="radio" name="fps" value="30"><span>30</span></label>
+            <label class="choice-chip"><input type="radio" name="fps" value="60" checked><span>60（通常）</span></label>
+            <label class="choice-chip"><input type="radio" name="fps" value="120"><span>120</span></label>
+            <label class="choice-chip"><input type="radio" name="fps" value="240"><span>240</span></label>
+          </div>
+          <span class="dl-note" id="fps-note" aria-live="polite"></span>
+        </div>
+        <div class="check-item" id="check-height-item">
+          <label class="check-label" for="height-input">身長（cm）</label>
+          <input type="number" id="height-input" min="100" max="220" step="1" placeholder="170" aria-label="身長（cm）">
+          <span class="dl-note">速度と距離の換算に使います。未入力は170cm換算</span>
+        </div>
+      </div>
+      <div id="check-quality" class="check-quality hidden"></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
-        <button class="act" id="ball-confirm">この位置で解析する</button>
+        <button class="act" id="ball-confirm">この内容で解析する</button>
         <button class="sub" id="ball-skip">ボール位置なしで解析する</button>
       </div>
     </div>
@@ -213,6 +223,6 @@
   </section>
 </main>
 <video id="src" muted playsinline></video>
-<script type="module" src="js/app.js?v=0.2.8"></script>
+<script type="module" src="js/app.js?v=0.3.0"></script>
 </body>
 </html>
