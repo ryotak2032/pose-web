@@ -13,6 +13,7 @@
  * - 場面カードはWebデスクトップと同じ2列グリッド
  */
 import { FONT_STACK, wrapText, eventTableRows, isOut, fmtVal, rangeText } from './render.js';
+import { APP } from './config.js';
 
 export const PDF_TOKENS = {
   primary: '#0B57D0',
@@ -271,7 +272,9 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
   page.y += 64;
   let hx = MARGIN;
   hx += text(ctx(), 'Form ', hx, page.y, { size: FS.title, weight: 600 });
-  text(ctx(), 'Analyzer', hx, page.y, { size: FS.title, weight: 600, color: T.primary });
+  hx += text(ctx(), 'Analyzer', hx, page.y, { size: FS.title, weight: 600, color: T.primary });
+  text(ctx(), ` v${APP.version}`, hx, page.y + 8,
+    { size: 34, weight: 500, color: T.onSurfaceVariant });
   page.y += Math.round(FS.title * 1.18) + 20;
   const modeLabel = mode === 'kick' ? 'キック' : 'スプリント';
   text(ctx(), `${modeLabel}の解析結果　${dateText}`, MARGIN, page.y,
@@ -404,48 +407,63 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
     const k = result.kick;
     ensure(SECTION_TITLE_H + 320);
     page.y = sectionTitle(ctx(), '数値', MARGIN, page.y);
-    // 主指標（Webの .kick-speed / .kick-main と同じ2面）
+    // 主指標（Webの .kick-speed / .kick-main と同じ2面）。
+    // カード高さは固定せず中身を実測する（固定300pxでは左カードの
+    // 最下行が下端に張り付き、右カードの行間も詰まって重なって見えた。
+    // 2026-12-12 ユーザーPDF指摘）。テキストはカード内幅で折り返す。
     const halfW = (CONTENT_W - BLOCK_GAP) / 2;
-    const headH = 300;
-    ensure(headH + BLOCK_GAP);
-    card(ctx(), MARGIN, page.y, halfW, headH,
-      { fill: T.primaryContainer, stroke: false, radius: 44 });
-    card(ctx(), MARGIN + halfW + BLOCK_GAP, page.y, halfW, headH,
-      { fill: T.surfaceContainerLow, stroke: false, radius: 44 });
-    let cy = page.y + 48;
-    text(ctx(), '推定キック速度', MARGIN + 48, cy,
-      { size: FS.small, weight: 500, color: T.onPrimaryContainer });
-    cy += 56;
-    if (k.estBall) {
-      let vx = MARGIN + 48;
-      vx += text(ctx(), `約${k.estBall.center}`, vx, cy,
-        { size: 88, weight: 500, color: T.onPrimaryContainer });
-      text(ctx(), ' km/h', vx, cy + 36,
-        { size: 36, weight: 500, color: T.onPrimaryContainer });
-      cy += 116;
-      text(ctx(), `${k.estBall.low}〜${k.estBall.high} km/h`,
-        MARGIN + 48, cy, { size: FS.small, color: T.onPrimaryContainer });
-      cy += 48;
-      text(ctx(), `足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'} m/s`,
-        MARGIN + 48, cy, { size: FS.small, color: T.onPrimaryContainer });
-    } else {
-      text(ctx(), '判定保留', MARGIN + 48, cy,
-        { size: 56, weight: 500, color: T.onPrimaryContainer });
-    }
+    const heroPad = 48;
+    const heroInnerW = halfW - heroPad * 2;
     const mainRows = [
       ['最後の一歩の速さ', k.lastStepSpeed !== null ? k.lastStepSpeed.toFixed(1) + ' m/s' : '—'],
       ['軸足のすね角度', k.supportShin !== null ? Math.round(k.supportShin) + '°' : '—'],
       ['蹴った足', `${k.sideLabel}（${k.trials}回）`],
       ['撮影角度', k.angleLabel],
     ];
-    let my = page.y + 52;
+    const rangeText2 = k.estBall ? `${k.estBall.low}〜${k.estBall.high} km/h` : '';
+    const footText = `足の速さ ${k.swingSpeedMs !== null ? k.swingSpeedMs.toFixed(1) : '—'} m/s`;
+    const leftH = heroPad * 2 + 44 /* 見出し */ + 16
+      + (k.estBall
+        ? 104 /* 大きな数値 */ + 14
+          + blockH(linesOf(ctx(), rangeText2, heroInnerW, FS.small).length, FS.small, 1.45)
+          + 6
+          + blockH(linesOf(ctx(), footText, heroInnerW, FS.small).length, FS.small, 1.45)
+        : 76 /* 判定保留 */);
+    const rowPitch = 76;
+    const rightH = heroPad * 2 + rowPitch * (mainRows.length - 1) + 44;
+    const headH = Math.max(leftH, rightH);
+    ensure(headH + BLOCK_GAP);
+    card(ctx(), MARGIN, page.y, halfW, headH,
+      { fill: T.primaryContainer, stroke: false, radius: 44 });
+    card(ctx(), MARGIN + halfW + BLOCK_GAP, page.y, halfW, headH,
+      { fill: T.surfaceContainerLow, stroke: false, radius: 44 });
+    let cy = page.y + heroPad;
+    text(ctx(), '推定キック速度', MARGIN + heroPad, cy,
+      { size: FS.small, weight: 500, color: T.onPrimaryContainer });
+    cy += 44 + 16;
+    if (k.estBall) {
+      let vx = MARGIN + heroPad;
+      vx += text(ctx(), `約${k.estBall.center}`, vx, cy,
+        { size: 88, weight: 500, color: T.onPrimaryContainer });
+      text(ctx(), ' km/h', vx, cy + 36,
+        { size: 36, weight: 500, color: T.onPrimaryContainer });
+      cy += 104 + 14;
+      cy += wrapped(ctx(), rangeText2, MARGIN + heroPad, cy, heroInnerW,
+        { size: FS.small, color: T.onPrimaryContainer, lh: 1.45 }) + 6;
+      wrapped(ctx(), footText, MARGIN + heroPad, cy, heroInnerW,
+        { size: FS.small, color: T.onPrimaryContainer, lh: 1.45 });
+    } else {
+      text(ctx(), '判定保留', MARGIN + heroPad, cy,
+        { size: 56, weight: 500, color: T.onPrimaryContainer });
+    }
+    let my = page.y + heroPad + 4;
     for (const [label, value] of mainRows) {
-      text(ctx(), label, MARGIN + halfW + BLOCK_GAP + 48, my,
+      text(ctx(), label, MARGIN + halfW + BLOCK_GAP + heroPad, my,
         { size: FS.small, color: T.onSurfaceVariant });
       const vw = measureWidth(ctx(), value, 38, 500);
-      text(ctx(), value, MARGIN + CONTENT_W - 48 - vw, my - 4,
+      text(ctx(), value, MARGIN + CONTENT_W - heroPad - vw, my - 4,
         { size: 38, weight: 500 });
-      my += 62;
+      my += rowPitch;
     }
     page.y += headH + BLOCK_GAP;
     const prevNote = k.hasPrev
@@ -516,7 +534,7 @@ export function drawReportPages({ mode, result, eventImages = [], dateText }) {
   pages.forEach((p, i) => {
     const fy = PAGE_H - MARGIN - 8;
     hairline(p.ctx, MARGIN, fy - 36, CONTENT_W, PDF_TOKENS.outlineVariant);
-    text(p.ctx, 'Sprint & Kick Form Analyzer', MARGIN, fy,
+    text(p.ctx, `Sprint & Kick Form Analyzer v${APP.version}`, MARGIN, fy,
       { size: FS.caption, color: T.onSurfaceVariant });
     const pn = `${i + 1} / ${pages.length}`;
     const pw = measureWidth(p.ctx, pn, FS.caption);
@@ -601,13 +619,17 @@ function sceneCardLayout(ctx, ev, img, result, colW) {
   });
   const linesH = lineRows.reduce(
     (a, r) => a + blockH(r.lines.length, lineSize) + 14, 0) - (lineRows.length ? 14 : 0);
+  const timeLabel = `${ev.timeS.toFixed(1)}秒`;
+  const titleLines = linesOf(ctx, ev.label,
+    innerW - measureWidth(ctx, timeLabel, FS.caption) - 24, 36, 500);
+  const titleH = blockH(titleLines.length, 36, 1.35);
   const rows = eventTableRows(ev, result.metricFn);
   const tableH = tableHeight(ctx,
     [{ w: 200 }, { w: 120 }, { w: 120 }, { w: 160 }],
     ['項目', 'L', 'R', '目安'],
     rows.map((r) => [r.label, r.lText, r.rText, r.rangeText]), { rowH: 56 });
-  const h = imgH + 36 + 44 + 20 + linesH + 28 + tableH + 40;
-  return { ev, img, imgH, pad, innerW, lineRows, rows, h };
+  const h = imgH + 36 + titleH + 20 + linesH + 28 + tableH + 40;
+  return { ev, img, imgH, pad, innerW, lineRows, rows, h, titleLines, titleH, timeLabel };
 }
 
 function drawSceneCard(ctx, c, x, y, w, h) {
@@ -630,10 +652,13 @@ function drawSceneCard(ctx, c, x, y, w, h) {
   }
   cy += 36;
   const tx = x + c.pad;
-  let titleW = text(ctx, c.ev.label, tx, cy, { size: 36, weight: 500 });
-  text(ctx, `　${c.ev.timeS.toFixed(1)}秒`, tx + titleW, cy + 6,
+  c.titleLines.forEach((ln, li) => {
+    text(ctx, ln, tx, cy + li * Math.round(36 * 1.35), { size: 36, weight: 500 });
+  });
+  const timeW = measureWidth(ctx, c.timeLabel, FS.caption);
+  text(ctx, c.timeLabel, tx + c.innerW - timeW, cy + 6,
     { size: FS.caption, color: T.onSurfaceVariant });
-  cy += 44 + 20;
+  cy += c.titleH + 20;
   for (const r of c.lineRows) {
     const color = r.tone === 'good' ? T.good : r.tone === 'bad' ? T.bad : T.onSurface;
     const barH = blockH(r.lines.length, 30);

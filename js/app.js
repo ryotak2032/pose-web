@@ -112,6 +112,8 @@ function refreshRunUi() {
     : '';
 }
 
+$('app-version').textContent = `v${APP.version}`;
+
 function setMode(m, updateUrl = true) {
   mode = m;
   document.querySelectorAll('input[name="mode"]').forEach((r) => { r.checked = r.value === m; });

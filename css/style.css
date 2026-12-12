@@ -49,6 +49,7 @@ header{
 header .eyebrow{margin:0 0 10px;font-size:13px;font-weight:700;letter-spacing:.32em;color:var(--primary)}
 header h1{margin:0;font-size:56px;font-weight:600;letter-spacing:-0.02em;line-height:1.1}
 header h1 .accent{color:var(--primary)}
+header h1 .app-version{font-size:15px;font-weight:500;letter-spacing:0;color:var(--on-surface-variant);vertical-align:super}
 header p{margin:14px auto 0;max-width:640px;font-size:16px;color:var(--on-surface-variant)}
 main{max-width:980px;margin:0 auto;padding:24px 16px 80px}
 .card{

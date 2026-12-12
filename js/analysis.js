@@ -1425,7 +1425,7 @@ function kickEventLines(kind, t, tm, angle) {
       if (tm.impactKnee >= KICK.issue.impactKneeBentDeg) {
         push('good', `${kj}膝${Math.round(tm.impactKnee)}°、伸びて当たっている`);
       } else {
-        push('bad', `${kj}膝${Math.round(tm.impactKnee)}°、曲がったまま当たっている。膝を固めて当てる`);
+        push('bad', `${kj}膝${Math.round(tm.impactKnee)}°、曲がったまま当たっている。膝が伸びた位置で当てる`);
       }
     }
     if (tm.impactAnkle !== null) {
@@ -1469,16 +1469,16 @@ export function historyDiff(current, prev) {
 }
 
 /* インパクトの膝・足首課題の文面。片方だけが基準外のときは、その部位
- * だけを名指しする（足首が良いのに「膝と足首を固めて」と言うと、
+ * だけを名指しする（足首が良いのに両方直すよう言うと、
  * 場面カードのいい点と矛盾するため。2026-12-12 ユーザー指摘）。 */
 export function impactSoftWording(kneeBad, ankleBad) {
   if (kneeBad && ankleBad) {
     return {
       label: 'インパクトで膝・足首が曲がる（蹴り足が「軽い」）',
-      drill: '壁当てで膝・足首固定の反復',
-      point: '膝と足首を固めて当てる',
-      pointDesc: '当たる瞬間に膝や足首が曲がると、蹴り足が軽くなってボールに力が伝わりません。膝と足首を固めたまま、足全体でボールを捉えてください。',
-      guide: '膝と足首を固めて当てる',
+      drill: '壁当てで膝・足首を伸ばして当てる反復',
+      point: '膝が伸びた位置で、足首を固めて当てる',
+      pointDesc: '当たる瞬間に膝が曲がっていると力が逃げ、足首が負けると蹴り足が軽くなります。膝が伸び切る手前でボールに当て、足首を固めたまま足全体でボールを捉えてください。',
+      guide: '膝が伸びた位置で、足首を固めて当てる',
       checkCriterion: 'インパクト時膝・足首角度が前回より伸びる',
       checkText: 'インパクト時膝角度・足首角度が前回より伸びているか',
     };
@@ -1486,10 +1486,10 @@ export function impactSoftWording(kneeBad, ankleBad) {
   if (kneeBad) {
     return {
       label: 'インパクトで膝が曲がる（蹴り足が「軽い」）',
-      drill: '壁当てで膝を伸ばして当てる反復',
-      point: '膝を固めて当てる',
-      pointDesc: '当たる瞬間に膝が曲がると、蹴り足が軽くなってボールに力が伝わりません。足首の固さは保てているので、膝を伸ばして固めたまま、足全体でボールを捉えてください。',
-      guide: '膝を固めて当てる',
+      drill: '壁当てで膝が伸びた位置で当てる反復',
+      point: '膝が伸びた位置で当てる',
+      pointDesc: '当たる瞬間に膝が曲がっていると、力が逃げて蹴り足が軽くなります。膝が伸び切る手前でボールに当てるイメージで、足全体でボールを捉えてください。足首の固さは保てているので、そのままにしましょう。',
+      guide: '膝が伸びた位置で当てる',
       checkCriterion: 'インパクト時膝角度が前回より伸びる',
       checkText: 'インパクト時膝角度が前回より伸びているか',
     };
